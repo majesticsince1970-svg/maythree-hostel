@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { useAction } from '@/lib/useAction'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -38,6 +39,8 @@ export function StorePurchasesPage() {
   const [itemError, setItemError] = useState('')
   const [formError, setFormError] = useState('')
   const [confirmDiscard, setConfirmDiscard] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const { run } = useAction()
 
   // L14: Simple vendor management
   const [showAddVendor, setShowAddVendor] = useState(false)
@@ -47,7 +50,7 @@ export function StorePurchasesPage() {
   const paidFromAccount = cashAccounts.find(a => a.kind === paidFrom)
   const available = paidFromAccount?.balance || 0
 
-  const handleCreateVendor = () => {
+  const handleCreateVendor = async () => {
     const name = newVendorName.trim()
     if (!name) {
       addToast({ type: 'error', title: 'Enter the vendor name' })
@@ -63,7 +66,9 @@ export function StorePurchasesPage() {
       addToast({ type: 'error', title: 'Vendor already exists', description: `${name} is already in the list.` })
       return
     }
-    const created = addVendor({ name, phone: phone || undefined })
+    const result = await run(() => addVendor({ name, phone: phone || undefined }), 'Vendor not added')
+    if (!result.ok) return
+    const created = result.value
     setVendorId(created.id)
     setShowAddVendor(false)
     setNewVendorName('')
@@ -94,14 +99,15 @@ export function StorePurchasesPage() {
   const total = items.reduce((s, i) => s + i.qty * i.unitCost, 0)
   const shortBy = total - available
 
-  const handleSubmit = () => {
-    if (items.length === 0) return
+  const handleSubmit = async () => {
+    if (items.length === 0 || saving) return
     if (!purchaseDate || purchaseDate > todayIST()) {
       setFormError('Choose a purchase date that is today or earlier.')
       return
     }
+    setSaving(true)
     try {
-      recordPurchase(
+      await recordPurchase(
         vendorId || null,
         invoiceNo.trim(),
         paidFrom,
@@ -111,6 +117,8 @@ export function StorePurchasesPage() {
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Could not record this purchase.')
       return
+    } finally {
+      setSaving(false)
     }
 
     addToast({ type: 'success', title: 'Purchase recorded', description: `${items.length} item${items.length === 1 ? '' : 's'}, total ${formatCurrency(total)}. Stock updated.` })
@@ -341,8 +349,8 @@ export function StorePurchasesPage() {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={requestClose}>Cancel</Button>
-          <Button onClick={handleSubmit} disabled={items.length === 0 || shortBy > 0}>
-            Record purchase · {formatCurrency(total)}
+          <Button onClick={handleSubmit} disabled={items.length === 0 || shortBy > 0 || saving}>
+            {saving ? 'Saving…' : `Record purchase · ${formatCurrency(total)}`}
           </Button>
         </DialogFooter>
       </Dialog>

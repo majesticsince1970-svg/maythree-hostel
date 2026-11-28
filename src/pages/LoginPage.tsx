@@ -70,7 +70,7 @@ export function LoginPage() {
     e.preventDefault()
     if (isLockedOut || loading) return
     if (!identifier.trim() || !password) {
-      setError('Enter your username and password.')
+      setError('Enter your email and password.')
       return
     }
 
@@ -92,8 +92,7 @@ export function LoginPage() {
           const next = { ...lock, fails }
           setLock(next)
           writeLock(next)
-          // Deliberately generic so it does not reveal which usernames exist
-          setError('Wrong username or password.')
+          setError(authError.message)
         }
         setPassword('')
       } else {
@@ -140,7 +139,7 @@ export function LoginPage() {
             )}
 
             <div>
-              <Label htmlFor="login-identifier">Username or email</Label>
+              <Label htmlFor="login-identifier">Email or staff name</Label>
               <Input
                 id="login-identifier"
                 name="username"

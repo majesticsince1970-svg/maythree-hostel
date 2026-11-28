@@ -98,9 +98,10 @@ export function StorePOSPage() {
   }
 
   const total = cart.reduce((s, i) => s + i.product.selling_price * i.qty, 0)
+  const [placing, setPlacing] = useState(false)
 
-  const handleCheckout = () => {
-    if (cart.length === 0) return
+  const handleCheckout = async () => {
+    if (cart.length === 0 || placing) return
 
     // H3: Block Account (credit) payment for Walk-in Guest
     if (paymentMode === 'on_account' && !selectedResidentId) {
@@ -133,11 +134,14 @@ export function StorePOSPage() {
 
     const resident = residents.find(r => r.id === selectedResidentId)
     let sale
+    setPlacing(true)
     try {
-      sale = recordSale(salePayload, paymentMode, selectedResidentId || null)
+      sale = await recordSale(salePayload, paymentMode, selectedResidentId || null)
     } catch (err) {
       addToast({ type: 'error', title: 'Order not placed', description: err instanceof Error ? err.message : 'Please try again.' })
       return
+    } finally {
+      setPlacing(false)
     }
 
     setCompletedReceipt({
@@ -399,6 +403,7 @@ export function StorePOSPage() {
 
                     <Button
                       className="w-full py-5 text-base font-bold shadow-md"
+                      disabled={placing}
                       onClick={handleCheckout}
                     >
                       Place Order · {formatCurrency(total)}

@@ -62,7 +62,7 @@ function writeLockState(state: KioskLockState): void {
 
 export function AttendanceKioskPage() {
   const navigate = useNavigate()
-  const { profile, signIn } = useAuth()
+  const { profile, verifyPassword } = useAuth()
   const { residents, recordAttendanceMovement, getResidentAttendanceStatus } = useDemoData()
   const [pin, setPin] = useState('')
   const [error, setError] = useState('')
@@ -76,6 +76,8 @@ export function AttendanceKioskPage() {
   const [selectedReason, setSelectedReason] = useState(OUT_REASONS[0])
   const [successMessage, setSuccessMessage] = useState('')
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [punching, setPunching] = useState(false)
+  const [punchError, setPunchError] = useState('')
 
   // Leaving the kiosk needs the staff password
   const [showExit, setShowExit] = useState(false)
@@ -94,6 +96,7 @@ export function AttendanceKioskPage() {
       closeTimer.current = null
     }
     setSuccessMessage('')
+    setPunchError('')
     setVerifiedResident(null)
     setSelectedReason(OUT_REASONS[0])
   }, [])
@@ -181,11 +184,20 @@ export function AttendanceKioskPage() {
     }
   }
 
-  const handleExecutePunch = (direction: 'IN' | 'OUT') => {
-    if (!verifiedResident || successMessage) return
+  const handleExecutePunch = async (direction: 'IN' | 'OUT') => {
+    if (!verifiedResident || successMessage || punching) return
 
-    const note = direction === 'OUT' ? selectedReason : 'Normal return to hostel'
-    recordAttendanceMovement(verifiedResident.id, direction, note, 'Entrance Kiosk Punch')
+    const note = direction === 'OUT' ? selectedReason : 'Returned to hostel'
+    setPunching(true)
+    try {
+      await recordAttendanceMovement(verifiedResident.id, direction, note, 'Entrance Kiosk Punch')
+    } catch (err) {
+      setPunchError(err instanceof Error ? err.message : 'Could not record this. Please tell the warden.')
+      return
+    } finally {
+      setPunching(false)
+    }
+    setPunchError('')
 
     const firstName = (verifiedResident.application?.full_name || 'Resident').split(' ')[0]
     setSuccessMessage(
@@ -203,10 +215,9 @@ export function AttendanceKioskPage() {
     if (!exitPassword || exitBusy) return
     setExitBusy(true)
     setExitError('')
-    const identifier = profile?.username || profile?.email || ''
-    const { error: signInError } = await signIn(identifier, exitPassword)
+    const confirmed = await verifyPassword(exitPassword)
     setExitBusy(false)
-    if (signInError) {
+    if (!confirmed) {
       setExitError('Wrong password. Only staff can close the kiosk.')
       setExitPassword('')
       return
@@ -389,6 +400,7 @@ export function AttendanceKioskPage() {
                     <Button
                       className="w-full py-6 text-sm font-bold bg-amber-600 hover:bg-amber-700 text-white gap-2 mt-2"
                       onClick={() => handleExecutePunch('OUT')}
+                      disabled={punching}
                     >
                       <ArrowUpRight className="h-4 w-4" /> Punch OUT (Leaving Hostel)
                     </Button>
@@ -401,12 +413,17 @@ export function AttendanceKioskPage() {
                     <Button
                       className="w-full py-6 text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white gap-2"
                       onClick={() => handleExecutePunch('IN')}
+                      disabled={punching}
                     >
                       <ArrowDownRight className="h-4 w-4" /> Punch IN (Returning to Hostel)
                     </Button>
                   </div>
                 )}
               </div>
+            )}
+
+            {punchError && (
+              <p className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive" role="alert">{punchError}</p>
             )}
 
             <DialogFooter className="pt-2">

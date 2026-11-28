@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useDemoData } from '@/contexts/DemoDataContext'
-import { useAuth } from '@/contexts/AuthContext'
-import { DEFAULT_AUTH_USERS, DELETED_USERNAMES } from '@/lib/authStore'
+import { useAuth, MIN_PASSWORD_LENGTH, STAFF_EMAIL_DOMAIN } from '@/contexts/AuthContext'
+import { useAction } from '@/lib/useAction'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -17,7 +17,6 @@ import { QRCodeSVG } from 'qrcode.react'
 import type { StaffProfile, StaffRole } from '@/types/database'
 
 const ROOMS_PER_PAGE = 20
-const MIN_PASSWORD_LENGTH = 8
 
 /** Password input that is masked by default; never pre-filled with an existing password. */
 function PasswordField({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
@@ -49,12 +48,13 @@ export function SettingsPage() {
     roomTypes, rooms, beds, acRooms,
     staffList,
     updateRoomType,
-    addStaff, updateStaff, removeStaff,
+    addStaff, updateStaff, removeStaff, setStaffPassword,
     updateRoomConfig, addBedToRoom, removeBedFromRoom, toggleRoomAC,
     checkoutRentRule, setCheckoutRentRule,
   } = useDemoData()
   const { addToast } = useToast()
   const { profile } = useAuth()
+  const { run, busy } = useAction()
   const [tab, setTab] = useState('rooms')
 
   // Edit Rent states
@@ -65,7 +65,6 @@ export function SettingsPage() {
   // Add Staff states
   const [addStaffDialog, setAddStaffDialog] = useState(false)
   const [newStaffName, setNewStaffName] = useState('')
-  const [newStaffUsername, setNewStaffUsername] = useState('')
   const [newStaffEmail, setNewStaffEmail] = useState('')
   const [newStaffPassword, setNewStaffPassword] = useState('')
   const [newStaffRole, setNewStaffRole] = useState<StaffRole>('staff')
@@ -73,9 +72,7 @@ export function SettingsPage() {
   // Edit Staff states
   const [editStaffDialog, setEditStaffDialog] = useState(false)
   const [editStaffName, setEditStaffName] = useState('')
-  const [editStaffUsername, setEditStaffUsername] = useState('')
   const [editStaffEmail, setEditStaffEmail] = useState('')
-  const [editStaffPassword, setEditStaffPassword] = useState('')
   const [editStaffRole, setEditStaffRole] = useState<StaffRole>('staff')
   const [editStaffUserId, setEditStaffUserId] = useState('')
 
@@ -109,11 +106,15 @@ export function SettingsPage() {
 
   // ── Handlers ──
 
-  const handleEditRent = () => {
+  const handleEditRent = async () => {
     if (!editRentTypeId || !editRentValue) return
     const newRent = Number(editRentValue)
-    if (isNaN(newRent) || newRent < 0) return
-    updateRoomType(editRentTypeId, { rent_per_head: newRent })
+    if (isNaN(newRent) || newRent <= 0) {
+      addToast({ type: 'error', title: 'Enter a rent above ₹0' })
+      return
+    }
+    const saved = await run(() => updateRoomType(editRentTypeId, { rent_per_head: newRent }), 'Rent not updated')
+    if (!saved.ok) return
     const typeName = roomTypes.find(rt => rt.id === editRentTypeId)?.name
     addToast({ type: 'success', title: 'Rent updated', description: `${typeName}: ${formatCurrency(newRent)}/head` })
     setEditRentDialog(false)
@@ -122,100 +123,81 @@ export function SettingsPage() {
   }
 
   // Staff account rules shared by the add and edit forms
+  const normaliseEmail = (input: string): string => {
+    const clean = input.trim().toLowerCase()
+    return clean.includes('@') ? clean : `${clean}@${STAFF_EMAIL_DOMAIN}`
+  }
+
   const validateStaff = (
-    input: { name: string; email: string; username: string; password: string; role: StaffRole },
+    input: { name: string; email: string; password: string; role: StaffRole },
     existingUserId: string | null
-  ): { ok: true; email: string; username: string } | { ok: false; message: string } => {
+  ): { ok: true; email: string } | { ok: false; message: string } => {
     const name = input.name.trim()
-    const email = input.email.trim().toLowerCase()
-    const username = (input.username.trim().toLowerCase() || email.split('@')[0])
     if (name.length < 2) return { ok: false, message: 'Enter the staff member\u2019s full name.' }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { ok: false, message: 'Enter a valid email address.' }
-    if (!/^[a-z0-9._-]{3,30}$/.test(username)) {
-      return { ok: false, message: 'Username must be 3–30 characters: letters, numbers, dot, dash or underscore.' }
-    }
-    if (DELETED_USERNAMES.has(username)) {
-      return { ok: false, message: `The username "${username}" is reserved. Choose a different one.` }
-    }
-    const clash = staffList.find(s => s.user_id !== existingUserId && (
-      (s.username || '').toLowerCase() === username || (s.email || '').toLowerCase() === email
-    ))
-    if (clash) return { ok: false, message: `${clash.name} already uses that username or email.` }
-    if (input.password && input.password.length < MIN_PASSWORD_LENGTH) {
+    if (!input.email.trim()) return { ok: false, message: 'Enter the email (or short name) they will sign in with.' }
+    const email = normaliseEmail(input.email)
+    if (!/^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(email)) return { ok: false, message: 'Enter a valid sign-in email.' }
+    const clash = staffList.find(s => s.user_id !== existingUserId && (s.email || '').toLowerCase() === email)
+    if (clash) return { ok: false, message: `${clash.name} already signs in with that email.` }
+    if (!existingUserId && input.password.length < MIN_PASSWORD_LENGTH) {
       return { ok: false, message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.` }
     }
-    if (!existingUserId && !input.password) return { ok: false, message: 'Set a login password.' }
     // Never leave the hostel without an admin, and never let an admin lock themselves out
     const existing = existingUserId ? staffList.find(s => s.user_id === existingUserId) : null
     if (existing && existing.role === 'admin' && input.role !== 'admin') {
       if (existing.user_id === profile?.user_id) return { ok: false, message: 'You cannot remove your own admin role.' }
       if (staffList.filter(s => s.role === 'admin').length <= 1) return { ok: false, message: 'At least one admin account is required.' }
     }
-    return { ok: true, email, username }
+    return { ok: true, email }
   }
 
-  const handleAddStaff = () => {
-    const check = validateStaff(
-      { name: newStaffName, email: newStaffEmail, username: newStaffUsername, password: newStaffPassword, role: newStaffRole },
-      null
-    )
+  const handleAddStaff = async () => {
+    const check = validateStaff({ name: newStaffName, email: newStaffEmail, password: newStaffPassword, role: newStaffRole }, null)
     if (!check.ok) {
       setStaffFormError(check.message)
       return
     }
-    const newStaffProfile: StaffProfile = {
-      user_id: `staff-${Date.now()}`,
-      name: newStaffName.trim(),
-      email: check.email,
-      username: check.username,
-      password: newStaffPassword,
-      role: newStaffRole,
-      created_at: new Date().toISOString()
-    }
-    addStaff(newStaffProfile)
-    addToast({ type: 'success', title: 'Staff account created', description: `${newStaffProfile.name} can sign in as "${check.username}".` })
+    const name = newStaffName.trim()
+    const saved = await run(
+      () => addStaff({ name, email: check.email, role: newStaffRole, password: newStaffPassword }),
+      'Account not created'
+    )
+    if (!saved.ok) return
+    addToast({ type: 'success', title: 'Staff account created', description: `${name} signs in with ${check.email}. They will be asked to choose their own password.` })
     setAddStaffDialog(false)
     setNewStaffName('')
-    setNewStaffUsername('')
     setNewStaffEmail('')
     setNewStaffPassword('')
     setNewStaffRole('staff')
     setStaffFormError('')
   }
 
-  const handleEditStaff = () => {
-    const check = validateStaff(
-      { name: editStaffName, email: editStaffEmail, username: editStaffUsername, password: editStaffPassword, role: editStaffRole },
-      editStaffUserId
-    )
+  const handleEditStaff = async () => {
+    const check = validateStaff({ name: editStaffName, email: editStaffEmail, password: '', role: editStaffRole }, editStaffUserId)
     if (!check.ok) {
       setStaffFormError(check.message)
       return
     }
-    const updates: Partial<StaffProfile> = {
-      name: editStaffName.trim(),
-      email: check.email,
-      username: check.username,
-      role: editStaffRole
-    }
-    if (editStaffPassword) {
-      updates.password = editStaffPassword
-    }
-    updateStaff(editStaffUserId, updates)
+    const saved = await run(
+      () => updateStaff(editStaffUserId, { name: editStaffName.trim(), email: check.email, role: editStaffRole }),
+      'Account not updated'
+    )
+    if (!saved.ok) return
     addToast({ type: 'success', title: 'Staff account updated', description: editStaffName.trim() })
     setEditStaffDialog(false)
-    setEditStaffPassword('')
     setStaffFormError('')
   }
 
-  const handleResetPassword = () => {
+  const handleResetPassword = async () => {
     if (!resetPwdStaff) return
     if (newPasswordVal.length < MIN_PASSWORD_LENGTH) {
       setStaffFormError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`)
       return
     }
-    updateStaff(resetPwdStaff.user_id, { password: newPasswordVal })
-    addToast({ type: 'success', title: 'Password changed', description: `Tell ${resetPwdStaff.name} the new password in person.` })
+    const target = resetPwdStaff
+    const saved = await run(() => setStaffPassword(target.user_id, newPasswordVal), 'Password not changed')
+    if (!saved.ok) return
+    addToast({ type: 'success', title: 'Password changed', description: `Tell ${target.name} the new password in person. They will be asked to choose their own at next sign-in.` })
     setResetPwdDialog(false)
     setNewPasswordVal('')
     setStaffFormError('')
@@ -226,10 +208,6 @@ export function SettingsPage() {
       addToast({ type: 'error', title: 'You cannot delete your own account', description: 'Ask another admin to remove it.' })
       return
     }
-    if (DEFAULT_AUTH_USERS.some(u => u.user_id === staff.user_id)) {
-      addToast({ type: 'error', title: 'Built-in account', description: 'This account is part of the hostel setup and cannot be deleted. Change its password instead.' })
-      return
-    }
     if (staff.role === 'admin' && staffList.filter(s => s.role === 'admin').length <= 1) {
       addToast({ type: 'error', title: 'At least one admin account is required' })
       return
@@ -237,20 +215,19 @@ export function SettingsPage() {
     setDeleteStaffTarget(staff)
   }
 
-  const confirmDeleteStaff = () => {
+  const confirmDeleteStaff = async () => {
     if (!deleteStaffTarget) return
-    removeStaff(deleteStaffTarget.user_id)
-    addToast({ type: 'info', title: 'Staff account removed', description: `${deleteStaffTarget.name} can no longer sign in.` })
+    const target = deleteStaffTarget
+    const saved = await run(() => removeStaff(target.user_id), 'Account not removed')
+    if (!saved.ok) return
+    addToast({ type: 'info', title: 'Staff account removed', description: `${target.name} can no longer sign in.` })
     setDeleteStaffTarget(null)
   }
 
   const openEditStaff = (staff: StaffProfile) => {
     setEditStaffUserId(staff.user_id)
     setEditStaffName(staff.name)
-    setEditStaffUsername(staff.username || (staff.email ? staff.email.split('@')[0] : ''))
     setEditStaffEmail(staff.email || '')
-    // Existing passwords are never loaded into the form or shown on screen
-    setEditStaffPassword('')
     setEditStaffRole(staff.role)
     setStaffFormError('')
     setEditStaffDialog(true)
@@ -263,37 +240,56 @@ export function SettingsPage() {
     setResetPwdDialog(true)
   }
 
-  const handleRoomConfig = () => {
+  // Before the database was the source of truth, records were kept in this browser.
+  const legacyDeviceData = (() => {
+    try {
+      return localStorage.getItem('mythree_hostel_state_v10')
+    } catch {
+      return null
+    }
+  })()
+
+  const downloadLegacyData = () => {
+    if (!legacyDeviceData) return
+    const blob = new Blob([legacyDeviceData], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'mythree-old-device-data.json'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const handleRoomConfig = async () => {
     if (!configRoomId) return
+    let done: { type: 'success' | 'info'; title: string; description: string } | null = null
     if (configAction === 'change_type') {
       if (!configNewTypeId) return
-      updateRoomConfig(configRoomId, { room_type_id: configNewTypeId })
+      const saved = await run(() => updateRoomConfig(configRoomId, { room_type_id: configNewTypeId }), 'Room not changed')
+      if (!saved.ok) return
       const newType = roomTypes.find(rt => rt.id === configNewTypeId)
-      addToast({ type: 'success', title: 'Room type changed', description: `Room ${configRoomNo} → ${newType?.name}` })
+      done = { type: 'success', title: 'Room type changed', description: `Room ${configRoomNo} → ${newType?.name}. Beds are not added or removed automatically.` }
     } else if (configAction === 'add_bed') {
-      addBedToRoom(configRoomId)
-      addToast({ type: 'success', title: 'Bed added', description: `New bed added to Room ${configRoomNo}` })
+      const saved = await run(() => addBedToRoom(configRoomId), 'Bed not added')
+      if (!saved.ok) return
+      done = { type: 'success', title: 'Bed added', description: `New bed added to Room ${configRoomNo}` }
     } else if (configAction === 'remove_bed') {
       if (!configRemoveBedId) {
         addToast({ type: 'error', title: 'Select a bed to remove' })
         return
       }
-      try {
-        removeBedFromRoom(configRemoveBedId)
-      } catch (err) {
-        addToast({ type: 'error', title: 'Bed not removed', description: err instanceof Error ? err.message : undefined })
-        return
-      }
-      addToast({ type: 'success', title: 'Bed removed', description: `Bed removed from Room ${configRoomNo}` })
+      const saved = await run(() => removeBedFromRoom(configRemoveBedId), 'Bed not removed')
+      if (!saved.ok) return
+      done = { type: 'success', title: 'Bed removed', description: `Bed removed from Room ${configRoomNo}` }
     } else if (configAction === 'toggle_ac') {
-      toggleRoomAC(configRoomId)
       const hadAC = acRooms.has(configRoomId)
-      addToast({
-        type: hadAC ? 'info' : 'success',
-        title: hadAC ? 'AC removed' : 'AC added',
-        description: `Room ${configRoomNo} is now ${hadAC ? 'Non-AC' : 'AC'}`,
-      })
+      const saved = await run(() => toggleRoomAC(configRoomId), 'Room not changed')
+      if (!saved.ok) return
+      done = { type: hadAC ? 'info' : 'success', title: hadAC ? 'AC removed' : 'AC added', description: `Room ${configRoomNo} is now ${hadAC ? 'Non-AC' : 'AC'}` }
     }
+    if (done) addToast(done)
     setRoomConfigDialog(false)
     setConfigRoomId('')
     setConfigRoomNo('')
@@ -307,6 +303,21 @@ export function SettingsPage() {
         <h1 className="text-2xl font-bold">Settings</h1>
         <p className="text-muted-foreground text-sm">Manage hostel configuration</p>
       </div>
+
+      {legacyDeviceData && (
+        <Card className="border-amber-300 bg-amber-50">
+          <CardContent className="flex flex-col gap-3 p-4 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+            <p>
+              <span className="font-semibold">Records saved on this device by the old version.</span>{' '}
+              The hostel&rsquo;s data now lives in the central database, so these are no longer used. Download a
+              copy before clearing this browser if anything was entered here that needs to be re-entered.
+            </p>
+            <Button variant="outline" size="sm" className="shrink-0" onClick={downloadLegacyData}>
+              <Download /> Download copy
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
@@ -478,22 +489,19 @@ export function SettingsPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Name</TableHead>
-                    <TableHead>Username / Email</TableHead>
+                    <TableHead>Signs in with</TableHead>
                     <TableHead>Role</TableHead>
                     <TableHead>Login Access</TableHead>
                     <TableHead>Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {staffList.filter(s => !DELETED_USERNAMES.has((s.username || '').toLowerCase())).map((staff) => (
+                  {staffList.map((staff) => (
                     <TableRow key={staff.user_id}>
                       <TableCell className="font-medium">{staff.name}</TableCell>
                       <TableCell>
                         <div className="flex flex-col">
-                          <span className="font-mono text-xs text-foreground font-semibold">
-                            {staff.username || (staff.email ? staff.email.split('@')[0] : '—')}
-                          </span>
-                          <span className="text-xs text-muted-foreground">{staff.email || '—'}</span>
+                          <span className="text-xs font-semibold text-foreground">{staff.email || '—'}</span>
                         </div>
                       </TableCell>
                       <TableCell>
@@ -503,7 +511,7 @@ export function SettingsPage() {
                       </TableCell>
                       <TableCell>
                         <span className="inline-flex items-center rounded border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-xs text-emerald-700">
-                          {staff.user_id === profile?.user_id ? 'You' : 'Can sign in'}
+                          {staff.user_id === profile?.user_id ? 'You' : (staff as StaffProfile & { must_change_password?: boolean }).must_change_password ? 'Must set own password' : 'Active'}
                         </span>
                       </TableCell>
                       <TableCell>
@@ -514,7 +522,7 @@ export function SettingsPage() {
                           <Button variant="ghost" size="sm" onClick={() => openEditStaff(staff)}>
                             <Edit className="h-4 w-4 mr-1" /> Edit
                           </Button>
-                          {staff.user_id !== profile?.user_id && !DEFAULT_AUTH_USERS.some(u => u.user_id === staff.user_id) && (
+                          {staff.user_id !== profile?.user_id && (
                             <Button variant="ghost" size="icon" className="text-destructive" onClick={() => requestDeleteStaff(staff)} aria-label={`Delete ${staff.name}`}>
                               <Trash2 className="h-4 w-4" />
                             </Button>
@@ -546,9 +554,13 @@ export function SettingsPage() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div
-                    onClick={() => {
-                      setCheckoutRentRule('per_day')
-                      addToast({ type: 'success', title: 'Rule updated', description: 'Rent rule set to Per-day pro-rata' })
+                    role="button"
+                    tabIndex={0}
+                    onClick={async () => {
+                      if (checkoutRentRule === 'per_day') return
+                      if ((await run(() => setCheckoutRentRule('per_day'), 'Rule not changed')).ok) {
+                        addToast({ type: 'success', title: 'Rule updated', description: 'Checkout month is charged for the days stayed.' })
+                      }
                     }}
                     className={`cursor-pointer p-4 rounded-xl border-2 transition-all space-y-2 ${
                       checkoutRentRule === 'per_day'
@@ -571,9 +583,13 @@ export function SettingsPage() {
                   </div>
 
                   <div
-                    onClick={() => {
-                      setCheckoutRentRule('full_month')
-                      addToast({ type: 'success', title: 'Rule updated', description: 'Rent rule set to Full month rent' })
+                    role="button"
+                    tabIndex={0}
+                    onClick={async () => {
+                      if (checkoutRentRule === 'full_month') return
+                      if ((await run(() => setCheckoutRentRule('full_month'), 'Rule not changed')).ok) {
+                        addToast({ type: 'success', title: 'Rule updated', description: 'Checkout month is charged in full.' })
+                      }
                     }}
                     className={`cursor-pointer p-4 rounded-xl border-2 transition-all space-y-2 ${
                       checkoutRentRule === 'full_month'
@@ -690,25 +706,22 @@ export function SettingsPage() {
         <DialogHeader>
           <DialogTitle>Add staff account</DialogTitle>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); handleAddStaff() }} autoComplete="off">
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void handleAddStaff() }} autoComplete="off" noValidate>
           <div>
             <Label htmlFor="staff-new-name">Full name</Label>
             <Input id="staff-new-name" value={newStaffName} onChange={(e) => { setNewStaffName(e.target.value); setStaffFormError('') }} placeholder="e.g. Anjali Nair" className="mt-1 h-11" />
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="staff-new-email">Email</Label>
-              <Input id="staff-new-email" type="email" value={newStaffEmail} onChange={(e) => { setNewStaffEmail(e.target.value); setStaffFormError('') }} placeholder="anjali@example.com" className="mt-1 h-11" />
-            </div>
-            <div>
-              <Label htmlFor="staff-new-username">Username (optional)</Label>
-              <Input id="staff-new-username" value={newStaffUsername} onChange={(e) => { setNewStaffUsername(e.target.value); setStaffFormError('') }} placeholder="e.g. anjali" autoCapitalize="none" className="mt-1 h-11" />
-            </div>
+          <div>
+            <Label htmlFor="staff-new-email">Sign-in email</Label>
+            <Input id="staff-new-email" type="email" autoCapitalize="none" value={newStaffEmail} onChange={(e) => { setNewStaffEmail(e.target.value); setStaffFormError('') }} placeholder={`e.g. anjali@${STAFF_EMAIL_DOMAIN}`} className="mt-1 h-11" />
+            <p className="mt-1 text-xs text-muted-foreground">
+              It does not have to be a real mailbox. A short name such as &ldquo;anjali&rdquo; becomes anjali@{STAFF_EMAIL_DOMAIN}.
+            </p>
           </div>
           <div>
-            <Label htmlFor="staff-new-password">Login password</Label>
+            <Label htmlFor="staff-new-password">First password</Label>
             <PasswordField id="staff-new-password" value={newStaffPassword} onChange={(v) => { setNewStaffPassword(v); setStaffFormError('') }} />
-            <p className="mt-1 text-xs text-muted-foreground">At least {MIN_PASSWORD_LENGTH} characters. Share it with the staff member in person.</p>
+            <p className="mt-1 text-xs text-muted-foreground">At least {MIN_PASSWORD_LENGTH} characters. Tell them in person; they must choose their own when they first sign in.</p>
           </div>
           <div>
             <Label htmlFor="staff-new-role">Role</Label>
@@ -721,7 +734,7 @@ export function SettingsPage() {
           {staffFormError && <p className="text-sm text-destructive" role="alert">{staffFormError}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setAddStaffDialog(false)}>Cancel</Button>
-            <Button type="submit">Create account</Button>
+            <Button type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create account'}</Button>
           </DialogFooter>
         </form>
       </Dialog>
@@ -731,24 +744,14 @@ export function SettingsPage() {
         <DialogHeader>
           <DialogTitle>Edit staff account</DialogTitle>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); handleEditStaff() }} autoComplete="off">
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void handleEditStaff() }} autoComplete="off" noValidate>
           <div>
             <Label htmlFor="staff-edit-name">Full name</Label>
             <Input id="staff-edit-name" value={editStaffName} onChange={(e) => { setEditStaffName(e.target.value); setStaffFormError('') }} className="mt-1 h-11" />
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="staff-edit-email">Email</Label>
-              <Input id="staff-edit-email" type="email" value={editStaffEmail} onChange={(e) => { setEditStaffEmail(e.target.value); setStaffFormError('') }} className="mt-1 h-11" />
-            </div>
-            <div>
-              <Label htmlFor="staff-edit-username">Username</Label>
-              <Input id="staff-edit-username" value={editStaffUsername} onChange={(e) => { setEditStaffUsername(e.target.value); setStaffFormError('') }} autoCapitalize="none" className="mt-1 h-11" />
-            </div>
-          </div>
           <div>
-            <Label htmlFor="staff-edit-password">New password (leave blank to keep the current one)</Label>
-            <PasswordField id="staff-edit-password" value={editStaffPassword} onChange={(v) => { setEditStaffPassword(v); setStaffFormError('') }} />
+            <Label htmlFor="staff-edit-email">Sign-in email</Label>
+            <Input id="staff-edit-email" type="email" autoCapitalize="none" value={editStaffEmail} onChange={(e) => { setEditStaffEmail(e.target.value); setStaffFormError('') }} className="mt-1 h-11" />
           </div>
           <div>
             <Label htmlFor="staff-edit-role">Role</Label>
@@ -761,7 +764,7 @@ export function SettingsPage() {
           {staffFormError && <p className="text-sm text-destructive" role="alert">{staffFormError}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setEditStaffDialog(false)}>Cancel</Button>
-            <Button type="submit">Save changes</Button>
+            <Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</Button>
           </DialogFooter>
         </form>
       </Dialog>
@@ -773,10 +776,10 @@ export function SettingsPage() {
             <Key className="h-5 w-5 text-amber-600" /> Change password
           </DialogTitle>
         </DialogHeader>
-        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); handleResetPassword() }} autoComplete="off">
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void handleResetPassword() }} autoComplete="off" noValidate>
           <p className="text-sm text-muted-foreground">
             Set a new password for <span className="font-semibold text-foreground">{resetPwdStaff?.name}</span>{' '}
-            (<span className="font-mono">{resetPwdStaff?.username || resetPwdStaff?.email}</span>). The old password stops working immediately.
+            (<span className="font-mono">{resetPwdStaff?.email}</span>). The old password stops working immediately.
           </p>
           <div>
             <Label htmlFor="staff-reset-password">New password</Label>
@@ -786,7 +789,7 @@ export function SettingsPage() {
           {staffFormError && <p className="text-sm text-destructive" role="alert">{staffFormError}</p>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setResetPwdDialog(false)}>Cancel</Button>
-            <Button type="submit" disabled={!newPasswordVal}>Save password</Button>
+            <Button type="submit" disabled={!newPasswordVal || busy}>{busy ? 'Saving…' : 'Save password'}</Button>
           </DialogFooter>
         </form>
       </Dialog>
@@ -801,7 +804,7 @@ export function SettingsPage() {
         </p>
         <DialogFooter>
           <Button variant="outline" onClick={() => setDeleteStaffTarget(null)}>Cancel</Button>
-          <Button variant="destructive" onClick={confirmDeleteStaff}>Delete account</Button>
+          <Button variant="destructive" onClick={confirmDeleteStaff} disabled={busy}>Delete account</Button>
         </DialogFooter>
       </Dialog>
 

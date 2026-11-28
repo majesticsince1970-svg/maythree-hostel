@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import { MythreeLogo } from '@/components/MythreeLogo'
+import { PageLoading } from '@/components/ui/loading'
 import type { StaffRole } from '@/types/database'
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -14,7 +15,7 @@ import {
   LogOut, Menu, X,
   ClipboardList, QrCode, CreditCard, Receipt, Wallet,
   ShoppingCart, Package, TruckIcon, ClipboardCheck,
-  Tablet, UserCheck, UserMinus, AlertTriangle
+  Tablet, UserCheck, UserMinus, AlertTriangle, KeyRound
 } from 'lucide-react'
 
 interface SubItem {
@@ -144,7 +145,7 @@ const ROLE_LABEL: Record<StaffRole, string> = {
 export function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const { profile, signOut } = useAuth()
-  const { applications, storageError } = useDemoData()
+  const { applications, isLoading, loadError, reload } = useDemoData()
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -324,15 +325,24 @@ export function Layout() {
               </p>
             </div>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            className="w-full text-destructive hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
-            onClick={handleSignOut}
-          >
-            <LogOut className="mr-1.5 h-4 w-4" />
-            Log out
-          </Button>
+          <div className="grid grid-cols-2 gap-2">
+            <Link
+              to="/change-password"
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md border border-input bg-background px-2 text-xs font-medium hover:bg-accent"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              Password
+            </Link>
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-xs text-destructive hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
+              onClick={handleSignOut}
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Log out
+            </Button>
+          </div>
         </div>
       </aside>
 
@@ -347,14 +357,15 @@ export function Layout() {
 
       {/* Main content */}
       <main id="main-content" className="min-h-screen lg:ml-64 print:ml-0 print:min-h-0">
-        {storageError && (
+        {loadError && (
           <div role="alert" className="flex items-start gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-3 text-sm font-medium text-destructive no-print">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{storageError}</span>
+            <span className="flex-1">Could not load the latest data. {loadError}</span>
+            <button type="button" onClick={() => { void reload() }} className="shrink-0 rounded px-2 font-semibold underline">Retry</button>
           </div>
         )}
         <div className="mx-auto max-w-7xl p-4 pb-24 md:p-6 md:pb-24 lg:p-8 print:max-w-none print:p-0">
-          <Outlet />
+          {isLoading ? <PageLoading /> : <Outlet />}
         </div>
       </main>
 

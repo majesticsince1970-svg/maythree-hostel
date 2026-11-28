@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect } from 'react'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { useAction } from '@/lib/useAction'
 import { useAuth } from '@/contexts/AuthContext'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -33,7 +34,9 @@ export function ApplicationsPage() {
     updateApplicationDetails,
     allocateBed,
     refreshApplications,
-    loadApplicationDocuments
+    loadApplicationDocuments,
+    accountByKind,
+    acRentPerHead
   } = useDemoData()
   const { profile, isAdmin } = useAuth()
   const { addToast } = useToast()
@@ -66,7 +69,8 @@ export function ApplicationsPage() {
   const [customMonthlyRent, setCustomMonthlyRent] = useState('')
   const [depositAmount, setDepositAmount] = useState('')
   const [advanceReceived, setAdvanceReceived] = useState(true)
-  const [advanceAccountId, setAdvanceAccountId] = useState('ca-3') // Rent Cash default
+  const [advanceAccountId, setAdvanceAccountId] = useState('') // empty = Rent Cash
+  const { run, busy } = useAction()
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   // New submissions arrive through the live channel; this is a safety net: refresh when the
@@ -101,17 +105,8 @@ export function ApplicationsPage() {
     }
   }
 
-  // Applications fetched from the database carry the database's room-type ids
-  const localRoomTypeId = (id: string | null | undefined): string => {
-    if (!id) return ''
-    if (roomTypes.some(rt => rt.id === id)) return id
-    const byDatabaseId: Record<string, string> = {
-      '11111111-1111-1111-1111-111111111111': 'rt-1',
-      '22222222-2222-2222-2222-222222222222': 'rt-2',
-      '33333333-3333-3333-3333-333333333333': 'rt-3',
-    }
-    return byDatabaseId[id] || ''
-  }
+  const localRoomTypeId = (id: string | null | undefined): string =>
+    id && roomTypes.some(rt => rt.id === id) ? id : ''
   const preferredRoomName = (app: Application): string =>
     app.preferred_room_type?.name || roomTypes.find(rt => rt.id === localRoomTypeId(app.preferred_room_type_id))?.name || 'Any room'
 
@@ -201,7 +196,7 @@ export function ApplicationsPage() {
   }
 
   // Save Edit
-  const handleSaveEdit = () => {
+  const handleSaveEdit = async () => {
     if (!editApp) return
     const phone = normalizeIndianMobile(editForm.phone)
     const emergencyPhone = normalizeIndianMobile(editForm.emergency_phone)
@@ -221,13 +216,14 @@ export function ApplicationsPage() {
       addToast({ type: 'error', title: 'Check the email address' })
       return
     }
-    updateApplicationDetails(editApp.id, {
+    const saved = await run(() => updateApplicationDetails(editApp.id, {
       ...editForm,
       full_name: editForm.full_name.trim(),
       phone,
       emergency_phone: emergencyPhone,
       email: editForm.email.trim() || null,
-    })
+    }), 'Details not saved')
+    if (!saved.ok) return
     addToast({
       type: 'success',
       title: 'Details Updated',
@@ -237,8 +233,12 @@ export function ApplicationsPage() {
   }
 
   // Approve -> Moves to "Ready for Room Allocation"
-  const handleApproveOnly = (app: Application) => {
-    updateApplicationStatus(app.id, 'approved', 'Verified and approved by staff. Ready for room allocation.')
+  const handleApproveOnly = async (app: Application) => {
+    const saved = await run(
+      () => updateApplicationStatus(app.id, 'approved', 'Verified and approved by staff. Ready for room allocation.'),
+      'Application not approved'
+    )
+    if (!saved.ok) return
     addToast({
       type: 'success',
       title: 'Application Approved',
@@ -266,7 +266,7 @@ export function ApplicationsPage() {
   }
 
   // Confirm Bed Allocation
-  const handleConfirmAllocate = () => {
+  const handleConfirmAllocate = async () => {
     if (!selectedApp || !selectedBedId || !checkInDate || isSubmitting) return
     if (checkInDate > todayIST()) {
       addToast({ type: 'error', title: 'Check the admission date', description: 'The admission date cannot be in the future.' })
@@ -298,14 +298,14 @@ export function ApplicationsPage() {
     setIsSubmitting(true)
 
     try {
-      allocateBed(
+      await allocateBed(
         selectedApp.id,
         selectedBedId,
         checkInDate,
         deposit,
         rent,
         advanceReceived,
-        advanceAccountId
+        advanceAccountId || accountByKind('rent_collection')?.id
       )
 
       addToast({
@@ -313,7 +313,7 @@ export function ApplicationsPage() {
         title: 'Resident Enrolled Successfully',
         description: advanceReceived
           ? `${selectedApp.full_name} now holds the bed. Her entrance PIN is on her resident profile, and the advance is in the cash book.`
-          : `${selectedApp.full_name} now holds the bed. The advance is NOT yet received — collect it and record it in the cash book.`
+          : `${selectedApp.full_name} now holds the bed. The advance is NOT yet received — record it from her resident profile when she pays.`
       })
 
       setAllocateDialog(false)
@@ -334,12 +334,14 @@ export function ApplicationsPage() {
   }
 
   // Reject Application
-  const handleReject = () => {
+  const handleReject = async () => {
     if (!selectedApp || !rejectNote.trim()) {
       addToast({ type: 'error', title: 'Reason Required', description: 'Please provide a reason for rejection.' })
       return
     }
-    updateApplicationStatus(selectedApp.id, 'rejected', rejectNote)
+    const target = selectedApp
+    const saved = await run(() => updateApplicationStatus(target.id, 'rejected', rejectNote.trim()), 'Application not rejected')
+    if (!saved.ok) return
     addToast({
       type: 'info',
       title: 'Application Rejected',
@@ -542,6 +544,7 @@ export function ApplicationsPage() {
                           <Button
                             size="sm"
                             className="gap-1 bg-emerald-600 hover:bg-emerald-700 text-white"
+                            disabled={busy}
                             onClick={() => handleApproveOnly(app)}
                           >
                             <CheckCircle className="h-3.5 w-3.5" /> Approve
@@ -724,6 +727,7 @@ export function ApplicationsPage() {
                     </Button>
                     <Button
                       size="sm"
+                      disabled={busy}
                       onClick={() => handleApproveOnly(selectedApp)}
                       className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
                     >
@@ -871,7 +875,7 @@ export function ApplicationsPage() {
               <Button variant="outline" size="sm" onClick={() => setEditApp(null)} className="text-xs">
                 Cancel
               </Button>
-              <Button size="sm" onClick={handleSaveEdit} className="text-xs">
+              <Button size="sm" onClick={handleSaveEdit} disabled={busy} className="text-xs">
                 Save Corrections
               </Button>
             </DialogFooter>
@@ -961,7 +965,7 @@ export function ApplicationsPage() {
                   ) : (
                     availableBedsByType.map(({ bed, room, hasAC }) => {
                       const isBedSelected = selectedBedId === bed.id
-                      const bedRate = hasAC ? 13000 : (selectedRoomType?.rent_per_head || 8000)
+                      const bedRate = hasAC ? acRentPerHead : (selectedRoomType?.rent_per_head || 8000)
                       return (
                         <div
                           key={bed.id}
@@ -1064,13 +1068,13 @@ export function ApplicationsPage() {
                     <div className="pl-6 space-y-1">
                       <Label className="text-[10px] text-muted-foreground">Post to Cash Book Account:</Label>
                       <select
-                        value={advanceAccountId}
+                        value={advanceAccountId || accountByKind('rent_collection')?.id || ''}
                         onChange={(e) => setAdvanceAccountId(e.target.value)}
                         className="w-full text-xs p-1.5 border rounded bg-background"
                       >
                         {cashAccounts.filter(a => a.is_active).map(acc => (
                           <option key={acc.id} value={acc.id}>
-                            {acc.name} ({acc.kind.toUpperCase()}) — Bal: {formatCurrency(acc.balance || 0)}
+                            {acc.name} — balance {formatCurrency(acc.balance || 0)}
                           </option>
                         ))}
                       </select>
@@ -1157,7 +1161,7 @@ export function ApplicationsPage() {
             <Button variant="outline" size="sm" onClick={() => { setRejectDialog(false); setRejectNote('') }} className="text-xs">
               Cancel
             </Button>
-            <Button variant="destructive" size="sm" onClick={handleReject} disabled={!rejectNote.trim()} className="text-xs">
+            <Button variant="destructive" size="sm" onClick={handleReject} disabled={!rejectNote.trim() || busy} className="text-xs">
               Confirm Rejection
             </Button>
           </DialogFooter>

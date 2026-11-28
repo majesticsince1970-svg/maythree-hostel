@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { useAction } from '@/lib/useAction'
 import { useAuth } from '@/contexts/AuthContext'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -62,6 +63,7 @@ export function ExpensesPage() {
 
   const monthTotal = filtered.reduce((s, e) => s + e.amount, 0)
   const errors = form.formState.errors
+  const { run } = useAction()
 
   const categoryTotals = useMemo(() => {
     return expenseCategories.map(c => ({
@@ -80,20 +82,20 @@ export function ExpensesPage() {
     setShowForm(true)
   }
 
-  const handleSubmit = (data: ExpenseFormData) => {
+  const handleSubmit = async (data: ExpenseFormData) => {
     if (data.expense_date > todayIST()) {
       form.setError('expense_date', { message: 'Date cannot be in the future' })
       return
     }
     try {
-      addExpense({
-        ...data,
+      await addExpense({
+        expense_date: data.expense_date,
+        category_id: data.category_id,
         vendor_id: data.vendor_id || null,
+        description: data.description,
+        amount: data.amount,
+        paid_from: data.paid_from,
         bill_no: data.bill_no || null,
-        bill_photo_path: null,
-        recorded_by: profile?.name || profile?.user_id || 'unknown',
-        category: expenseCategories.find(c => c.id === data.category_id),
-        vendor: vendors.find(v => v.id === data.vendor_id) || undefined,
       })
     } catch (err) {
       // Most often: not enough money in the chosen account
@@ -224,7 +226,7 @@ export function ExpensesPage() {
                             variant="ghost"
                             size="icon"
                             className="h-8 w-8 text-green-600 hover:bg-green-50"
-                            onClick={() => { updateExpenseStatus(exp.id, 'approved'); addToast({ type: 'success', title: 'Expense approved' }) }}
+                            onClick={async () => { if ((await run(() => updateExpenseStatus(exp.id, 'approved'))).ok) addToast({ type: 'success', title: 'Expense approved' }) }}
                             title="Approve expense"
                           >
                             <CheckCircle className="h-4 w-4" />
@@ -233,7 +235,7 @@ export function ExpensesPage() {
                             variant="ghost"
                             size="icon"
                             className="h-8 w-8 text-destructive hover:bg-destructive/10"
-                            onClick={() => { updateExpenseStatus(exp.id, 'rejected'); addToast({ type: 'info', title: 'Expense rejected' }) }}
+                            onClick={async () => { if ((await run(() => updateExpenseStatus(exp.id, 'rejected'))).ok) addToast({ type: 'info', title: 'Expense rejected' }) }}
                             title="Reject expense"
                           >
                             <XCircle className="h-4 w-4" />
@@ -310,7 +312,7 @@ export function ExpensesPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" type="button" onClick={() => setShowForm(false)}>Cancel</Button>
-            <Button type="submit">Record expense</Button>
+            <Button type="submit" disabled={form.formState.isSubmitting}>{form.formState.isSubmitting ? 'Saving…' : 'Record expense'}</Button>
           </DialogFooter>
         </form>
       </Dialog>

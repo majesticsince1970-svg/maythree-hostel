@@ -8,13 +8,13 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
-import { useDemoData } from '@/contexts/DemoDataContext'
+import { useQuery } from '@tanstack/react-query'
+import { addApplicationDocument, fetchPublicRoomOptions, submitApplication } from '@/lib/api'
 import { cn, formatCurrency, formatDate, todayIST } from '@/lib/utils'
 import { BRAND } from '@/lib/brandConfig'
 import { MythreeLogo } from '@/components/MythreeLogo'
 import { ChevronLeft, ChevronRight, Upload, CheckCircle, Loader2, AlertCircle, Snowflake, FileText, X } from 'lucide-react'
 import imageCompression from 'browser-image-compression'
-import type { Document as ApplicantDocument, DocumentKind } from '@/types/database'
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 const MIN_AGE_YEARS = 16
@@ -139,7 +139,7 @@ export function ApplyPage() {
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [samePhoneAcknowledged, setSamePhoneAcknowledged] = useState(false)
-  const { publicRoomOptions, addApplication, roomTypes } = useDemoData()
+  const roomOptionsQuery = useQuery({ queryKey: ['public-room-options'], queryFn: fetchPublicRoomOptions, staleTime: 60_000, retry: 2 })
   const navigate = useNavigate()
   const topRef = useRef<HTMLDivElement>(null)
 
@@ -175,15 +175,13 @@ export function ApplyPage() {
   }, [step])
 
   // One choice per room kind; the value carries both the room type and whether it is AC
-  const roomChoices = useMemo(() => publicRoomOptions.map((opt) => {
-    const roomType = roomTypes.find(rt => opt.room_type.includes(rt.name))
-    return {
-      value: `${roomType?.id || ''}|${opt.has_ac ? 'yes' : 'no'}`,
-      title: roomType?.name || opt.room_type,
-      hasAC: opt.has_ac,
-      rent: opt.rent_per_head,
-    }
-  }).filter(choice => !choice.value.startsWith('|')), [publicRoomOptions, roomTypes])
+  const roomChoices = useMemo(() => (roomOptionsQuery.data || []).map((opt) => ({
+    value: `${opt.room_type_id}|${opt.has_ac ? 'yes' : 'no'}`,
+    title: opt.room_type,
+    hasAC: opt.has_ac,
+    rent: Number(opt.rent_per_head),
+    full: Number(opt.beds_available) === 0,
+  })), [roomOptionsQuery.data])
 
   const personal = personalForm.watch()
   const address = addressForm.watch()
@@ -258,20 +256,7 @@ export function ApplyPage() {
       const emergencyData = emergencyForm.getValues()
       const [roomTypeId, acChoice] = personalData.room_choice.split('|')
 
-      const docPayloads: ApplicantDocument[] = []
-      for (const upload of UPLOADS) {
-        const file = documents[upload.key]
-        if (!file) continue
-        docPayloads.push({
-          id: '',
-          application_id: '',
-          kind: upload.key as DocumentKind,
-          storage_path: await fileToDataUri(file),
-          verified: false,
-        })
-      }
-
-      const app = await addApplication({
+      const app = await submitApplication({
         full_name: personalData.full_name.trim(),
         dob: personalData.dob,
         phone: personalData.phone.trim(),
@@ -286,14 +271,26 @@ export function ApplyPage() {
         emergency_phone: emergencyData.emergency_phone.trim(),
         preferred_room_type_id: roomTypeId || null,
         preferred_ac: acChoice === 'yes' ? 'yes' : 'no',
-        documents: docPayloads,
-        preferred_room_type: roomTypes.find(rt => rt.id === roomTypeId),
       })
+
+      // The application is now safely with the hostel. Files follow one by one; if one fails the
+      // applicant is told to bring it along rather than being asked to fill everything in again.
+      const failedUploads: string[] = []
+      for (const upload of UPLOADS) {
+        const file = documents[upload.key]
+        if (!file) continue
+        try {
+          await addApplicationDocument(app.id, upload.key, await fileToDataUri(file))
+        } catch (uploadError) {
+          console.warn('[PublicAdmission] Document upload failed:', upload.key, uploadError)
+          failedUploads.push(upload.label.toLowerCase())
+        }
+      }
 
       try { sessionStorage.removeItem(DRAFT_KEY) } catch { /* nothing to clear */ }
       navigate('/apply/done', {
         replace: true,
-        state: { refNo: app.ref_no, name: personalData.full_name.trim(), phone: personalData.phone },
+        state: { refNo: app.ref_no, name: personalData.full_name.trim(), phone: personalData.phone, missingDocuments: failedUploads },
       })
     } catch (err) {
       console.error('[PublicAdmission] Form submission failed:', err)
@@ -390,6 +387,17 @@ export function ApplyPage() {
               <fieldset>
                 <legend className="text-sm font-medium">Which room would you like?</legend>
                 <div className="mt-2 space-y-2">
+                  {roomOptionsQuery.isPending && (
+                    <p className="flex items-center gap-2 rounded-lg border p-3 text-sm text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" /> Loading rooms…
+                    </p>
+                  )}
+                  {roomOptionsQuery.isError && (
+                    <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
+                      Could not load the room list. Check your internet connection.
+                      <button type="button" onClick={() => roomOptionsQuery.refetch()} className="ml-2 font-semibold underline">Try again</button>
+                    </div>
+                  )}
                   {roomChoices.map((choice) => {
                     const selected = personal.room_choice === choice.value
                     return (
@@ -406,6 +414,7 @@ export function ApplyPage() {
                             <span className="block text-sm font-medium">{choice.title}</span>
                             <span className="flex items-center gap-1 text-xs text-muted-foreground">
                               {choice.hasAC ? <><Snowflake className="h-3 w-3 text-blue-500" /> Air-conditioned</> : 'Non-AC'}
+                              {choice.full && <span className="ml-1 font-medium text-amber-700">· currently full, waiting list</span>}
                             </span>
                           </span>
                         </span>

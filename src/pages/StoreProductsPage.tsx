@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { useAction } from '@/lib/useAction'
 import { useAuth } from '@/contexts/AuthContext'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -49,6 +50,7 @@ function productToForm(p: Product): ProductFormData {
 export function StoreProductsPage() {
   const { products, addProduct, updateProduct } = useDemoData()
   const { isAdmin } = useAuth()
+  const { run, busy } = useAction()
   const { addToast } = useToast()
   const [search, setSearch] = useState('')
   const [showAddDialog, setShowAddDialog] = useState(false)
@@ -87,7 +89,7 @@ export function StoreProductsPage() {
     setForm(prev => ({ ...prev, [field]: value }))
   }
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!form.name.trim()) {
       addToast({ type: 'error', title: 'Product name is required' })
       return
@@ -110,7 +112,7 @@ export function StoreProductsPage() {
     }
 
     if (editingProduct) {
-      updateProduct(editingProduct.id, {
+      const saved = await run(() => updateProduct(editingProduct.id, {
         name: form.name.trim(),
         category: form.category.trim() || null,
         unit: form.unit.trim() || 'piece',
@@ -118,10 +120,11 @@ export function StoreProductsPage() {
         cost_price: costPrice,
         selling_price: sellingPrice,
         reorder_level: reorderLevel,
-      })
+      }), 'Product not saved')
+      if (!saved.ok) return
       addToast({ type: 'success', title: 'Product updated', description: `${form.name} has been updated.` })
     } else {
-      addProduct({
+      const saved = await run(() => addProduct({
         name: form.name.trim(),
         category: form.category.trim() || null,
         unit: form.unit.trim() || 'piece',
@@ -131,7 +134,8 @@ export function StoreProductsPage() {
         reorder_level: reorderLevel,
         is_active: true,
         stock_on_hand: 0,
-      })
+      }), 'Product not added')
+      if (!saved.ok) return
       addToast({ type: 'success', title: 'Product added', description: `${form.name} has been added to inventory.` })
     }
 
@@ -369,7 +373,7 @@ export function StoreProductsPage() {
 
         <DialogFooter>
           <Button variant="outline" onClick={closeDialog}>Cancel</Button>
-          <Button onClick={handleSubmit}>
+          <Button onClick={handleSubmit} disabled={busy}>
             {editingProduct ? 'Save Changes' : 'Add Product'}
           </Button>
         </DialogFooter>

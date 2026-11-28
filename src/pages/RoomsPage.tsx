@@ -23,11 +23,8 @@ const statusDots: Record<string, string> = {
   maintenance: 'bg-gray-500',
 }
 
-/** AC rooms are charged a flat rate per head (same figure the allocation screen uses). */
-const AC_RENT_PER_HEAD = 13000
-
 export function RoomsPage() {
-  const { rooms, beds, flats, roomTypes, residents, acRooms } = useDemoData()
+  const { rooms, beds, flats, roomTypes, residents, acRooms, acRentPerHead } = useDemoData()
   const [, setSearchParams] = useSearchParams()
   const [selectedBed, setSelectedBed] = useState<Bed | null>(null)
   const [filter, setFilter] = useState<string>('all')
@@ -58,9 +55,9 @@ export function RoomsPage() {
   const bedIsAC = bedRoom ? (acRooms.has(bedRoom.id) || acRooms.has(`room-${bedRoom.room_no}`)) : false
 
   // Derive rent labels from roomTypes
-  const twinRoomType = roomTypes.find(rt => rt.id === 'rt-1')
-  const singleRoomType = roomTypes.find(rt => rt.id === 'rt-2')
-  const fourSharingRoomType = roomTypes.find(rt => rt.id === 'rt-3')
+  const twinRoomType = roomTypes.find(rt => rt.beds_per_room === 2)
+  const singleRoomType = roomTypes.find(rt => rt.beds_per_room === 1)
+  const fourSharingRoomType = roomTypes.find(rt => rt.beds_per_room === 4)
 
   // Checking out always goes through the settlement screen, so the advance, dues,
   // cash book entry and receipt are never skipped.
@@ -233,7 +230,7 @@ export function RoomsPage() {
                 </div>
                 <div className="p-3 bg-muted/50 rounded-lg">
                   <p className="text-muted-foreground text-xs">Rent/Head</p>
-                  <p className="font-medium">{formatCurrency(bedIsAC ? AC_RENT_PER_HEAD : (bedRoomType?.rent_per_head || 0))}</p>
+                  <p className="font-medium">{formatCurrency(bedIsAC ? acRentPerHead : (bedRoomType?.rent_per_head || 0))}</p>
                 </div>
                 <div className="p-3 bg-muted/50 rounded-lg">
                   <p className="text-muted-foreground text-xs">Floor</p>

@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { useAction } from '@/lib/useAction'
 import { useAuth } from '@/contexts/AuthContext'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -32,8 +33,9 @@ export function CashPage() {
   const [selectedAccountFilter, setSelectedAccountFilter] = useState<string>('all')
   const [showTopUp, setShowTopUp] = useState(false)
   const [showCount, setShowCount] = useState(false)
-  const [topUpSourceAccount, setTopUpSourceAccount] = useState<string>('ca-4')
-  const [topUpAccount, setTopUpAccount] = useState<string>('ca-1')
+  const [topUpSourceAccount, setTopUpSourceAccount] = useState<string>('')
+  const [topUpAccount, setTopUpAccount] = useState<string>('')
+  const { run, busy } = useAction()
   const [topUpAmount, setTopUpAmount] = useState('')
   const [topUpNote, setTopUpNote] = useState('')
   const [countAccount, setCountAccount] = useState<string>('')
@@ -42,16 +44,16 @@ export function CashPage() {
 
   // Calculations for distinct cash & digital vaults
   const physicalCashBalance = cashAccounts
-    .filter(a => a.id === 'ca-1' || a.id === 'ca-2' || a.id === 'ca-3')
+    .filter(a => a.kind === 'petty_cash' || a.kind === 'store_counter' || a.kind === 'rent_collection')
     .reduce((s, a) => s + (a.balance || 0), 0)
 
   const digitalBankBalance = cashAccounts
-    .filter(a => a.id === 'ca-4' || a.id === 'ca-5')
+    .filter(a => a.kind === 'bank' || a.kind === 'upi')
     .reduce((s, a) => s + (a.balance || 0), 0)
 
   const grandTotal = cashAccounts.reduce((s, a) => s + (a.balance || 0), 0)
 
-  const handleTopUp = () => {
+  const handleTopUp = async () => {
     const amt = Number(topUpAmount)
     if (!topUpAccount || isNaN(amt) || amt <= 0) {
       addToast({ type: 'error', title: 'Invalid amount', description: 'Please enter a valid top-up amount.' })
@@ -63,26 +65,26 @@ export function CashPage() {
       return
     }
 
-    try {
-      const destAccount = cashAccounts.find(a => a.id === topUpAccount)
-      const srcAccount = cashAccounts.find(a => a.id === topUpSourceAccount)
-      topUpCash(topUpAccount, amt, topUpSourceAccount || undefined, topUpNote || undefined)
-      addToast({
-        type: 'success',
-        title: 'Transfer successful',
-        description: srcAccount 
-          ? `${formatCurrency(amt)} transferred from ${srcAccount.name} to ${destAccount?.name}`
-          : `${formatCurrency(amt)} added to ${destAccount?.name}`
-      })
-      setShowTopUp(false)
-      setTopUpAmount('')
-      setTopUpNote('')
-    } catch (err) {
-      addToast({ type: 'error', title: 'Transfer failed', description: err instanceof Error ? err.message : 'Error processing top-up' })
-    }
+    const destAccount = cashAccounts.find(a => a.id === topUpAccount)
+    const srcAccount = cashAccounts.find(a => a.id === topUpSourceAccount)
+    const saved = await run(
+      () => topUpCash(topUpAccount, amt, topUpSourceAccount || undefined, topUpNote.trim() || undefined),
+      srcAccount ? 'Transfer not made' : 'Top-up not saved'
+    )
+    if (!saved.ok) return
+    addToast({
+      type: 'success',
+      title: srcAccount ? 'Transfer recorded' : 'Top-up recorded',
+      description: srcAccount
+        ? `${formatCurrency(amt)} moved from ${srcAccount.name} to ${destAccount?.name}`
+        : `${formatCurrency(amt)} added to ${destAccount?.name}`
+    })
+    setShowTopUp(false)
+    setTopUpAmount('')
+    setTopUpNote('')
   }
 
-  const handleCount = () => {
+  const handleCount = async () => {
     const counted = Number(countedAmount)
     if (!countAccount || isNaN(counted) || counted < 0) {
       addToast({ type: 'error', title: 'Invalid count', description: 'Please enter a valid counted amount.' })
@@ -97,12 +99,8 @@ export function CashPage() {
       return
     }
 
-    try {
-      recordCashCount(countAccount, counted, countNote.trim() || undefined)
-    } catch (err) {
-      addToast({ type: 'error', title: 'Count not saved', description: err instanceof Error ? err.message : 'Please try again.' })
-      return
-    }
+    const saved = await run(() => recordCashCount(countAccount, counted, countNote.trim() || undefined), 'Count not saved')
+    if (!saved.ok) return
     addToast({
       type: 'success',
       title: 'Cash count recorded',
@@ -173,7 +171,7 @@ export function CashPage() {
             <Download className="h-4 w-4 mr-1.5" /> Export Excel
           </Button>
           {isAdmin && (
-            <Button variant="outline" size="sm" onClick={() => setShowTopUp(true)}>
+            <Button variant="outline" size="sm" onClick={() => { setTopUpSourceAccount(''); setTopUpAccount(''); setTopUpAmount(''); setTopUpNote(''); setShowTopUp(true) }}>
               <ArrowUpCircle className="h-4 w-4 mr-1.5" /> Top-up
             </Button>
           )}
@@ -312,7 +310,7 @@ export function CashPage() {
               onChange={(e) => setTopUpSourceAccount(e.target.value)}
               className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm mt-1"
             >
-              <option value="">Direct Bank Deposit / Initial Float</option>
+              <option value="">New money coming in (opening balance, owner top-up)</option>
               {cashAccounts.map(ca => (
                 <option key={ca.id} value={ca.id}>{ca.name} (Available: {formatCurrency(ca.balance || 0)})</option>
               ))}
@@ -354,7 +352,7 @@ export function CashPage() {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setShowTopUp(false)}>Cancel</Button>
-          <Button onClick={handleTopUp} disabled={!topUpAccount || !topUpAmount}>Transfer Funds</Button>
+          <Button onClick={handleTopUp} disabled={!topUpAccount || !topUpAmount || busy}>{busy ? 'Saving…' : topUpSourceAccount ? 'Transfer' : 'Add money'}</Button>
         </DialogFooter>
       </Dialog>
 
@@ -414,7 +412,7 @@ export function CashPage() {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setShowCount(false)}>Cancel</Button>
-          <Button onClick={handleCount} disabled={!countAccount || countedAmount === ''}>Confirm & Reconcile</Button>
+          <Button onClick={handleCount} disabled={!countAccount || countedAmount === '' || busy}>{busy ? 'Saving…' : 'Save count'}</Button>
         </DialogFooter>
       </Dialog>
     </div>

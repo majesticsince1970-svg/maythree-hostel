@@ -1,94 +1,62 @@
-# Security status and required actions
+# Security and data: how the system works
 
-Last reviewed: 28 November 2026.
+Last updated: 28 November 2026.
 
-This file records what the application protects today, what it does not, and the steps
-needed to close each gap. Items under "Open" need a decision or action by the hostel
-owner; they cannot be fixed by a code change alone.
+## Sign-in
 
-## Open: must be fixed before real resident data is entered
+- Every staff member has their own Supabase Auth account (email + password). There is no shared
+  login and no password anywhere in the app's code.
+- A staff member may type just the first part of a hostel address: `warden` means
+  `warden@maythree.com`. The address does not need to be a real mailbox.
+- What a person can see and do is decided by their row in `staff_profiles`
+  (`admin`, `staff` or `store_staff`) and enforced by row level security in the database, not by
+  the screens.
+- A password that someone else chose (a new account, or a reset by an admin) must be replaced by
+  its owner at the next sign-in (`staff_profiles.must_change_password`).
+- Admins create accounts, change roles and reset passwords under Settings → Staff accounts. Those
+  actions run in the `staff-admin` Edge Function (`supabase/functions/staff-admin`), which holds
+  the admin key on the server and checks on every call that the caller is an admin.
 
-### 1. Staff login does not actually protect the data
+## Data
 
-How it works today (`src/contexts/AuthContext.tsx`, `src/lib/authStore.ts`):
+- The database is the only place records are kept. Nothing is stored in the browser, so every
+  phone, tablet and computer shows the same residents, money and stock.
+- Each operation that moves money, stock or a bed is one database function (migration 022):
+  `admit_resident`, `record_rent_payment`, `record_expense`, `cash_top_up`, `record_cash_count`,
+  `record_sale`, `record_purchase`, `record_stock_count`, `record_stock_writeoff`,
+  `vacate_resident`, `record_attendance`. The function checks the caller's role, the amounts,
+  dates, stock and account balance, and writes all of its rows — including the cash book line —
+  in a single transaction. Staff cannot insert into those tables directly.
+- Balances and stock levels are never stored; they are summed from the cash book and the stock
+  movements (`v_cash_balances`, `v_stock_levels`).
+- The public admission form is not signed in. It can only call `submit_application` and
+  `add_application_document` and read `v_public_room_options`. It cannot read any table.
 
-- Staff usernames are built into the app. Passwords are checked in the browser against a
-  list kept in that browser's storage.
-- An account that has no password stored on a device accepts **any** password of 8 or more
-  characters on that device, and keeps it. On a new phone or browser, anyone who knows a
-  username can therefore sign in.
-- After any successful sign-in the app signs in to the database with one shared account,
-  `admin@maythree.com`, whose password is written in the app's source code. Anyone who
-  downloads the app's JavaScript can use that password to read and change everything in
-  the database directly: applications, ID numbers, phone numbers, uploaded ID documents.
-- That password is also in this repository's history and in `scripts/seed_supabase_users.cjs`.
+## Things the owner should do
 
-What is needed:
+1. **Change the first admin password.** `admin@maythree.com` used a password that was written in
+   older versions of the code and is in this repository's history. The app forces a new password
+   at the first sign-in; do this before anyone else uses the system.
+2. **Give each person their own account** (Settings → Staff accounts) and remove accounts nobody
+   uses. Do not share one account between people: receipts and the cash book record who did what.
+3. In Supabase → Authentication, turn on leaked-password protection.
 
-1. Change the password of `admin@maythree.com` in Supabase (Authentication → Users). The
-   current one must be treated as public.
-2. Give every staff member their own Supabase Auth account (email + password), each with a
-   row in `staff_profiles` carrying their role.
-3. Replace the in-browser password check with `supabase.auth.signInWithPassword` using the
-   staff member's own account, and delete the shared sign-in and `authStore.ts`.
-4. Create new staff accounts from a server-side function (a Supabase Edge Function using
-   the service role key), never from the browser.
+## Known limits
 
-Steps 3 and 4 are code changes that must ship together with steps 1 and 2, otherwise staff
-would be locked out. Until then, treat the login screen as a convenience, not a lock.
+- Sign-in and kiosk lockouts after wrong attempts are enforced in the browser; Supabase Auth
+  applies its own rate limits on the server.
+- Applicant documents are stored as base64 text in the `documents` table, protected by row level
+  security. Supabase Storage with signed URLs would be a better home when volumes grow.
+- The entrance kiosk runs inside a staff session on the tablet, and verifies resident PINs in the
+  browser. Leaving the kiosk requires the staff password.
+- A rent receipt cannot be cancelled from the app; an admin must correct it in the database.
 
-### 2. Money, residents and stock are stored only on the device that entered them
+## Migrations
 
-Only applications (and now their documents) reliably reach the database. Residents,
-payments, expenses, the cash book, store sales and stock live in each browser's local
-storage. Writes to the database for these are attempted but most are rejected because the
-app's ids and account codes do not match the database schema, and the failures are silent.
+`supabase/migrations` is applied in order. Notes for anyone setting up a new project:
 
-Consequences: two staff phones show different money; clearing browser data or losing the
-phone loses the records; there is no backup.
-
-What is needed: make the database the source of truth for these tables (per the project
-rule "all data access through Supabase with RLS") and read them with `@tanstack/react-query`.
-This is a substantial change and should be done table by table, starting with residents and
-payments. The app now shows a red warning banner if a device can no longer save.
-
-### 3. Database migrations 014–020 are not applied to the live project
-
-The live database is at migration 013. Notably:
-
-- `015` adds the `pending_approval` application status used by the app.
-- `018` adds the bank and UPI cash accounts.
-- `020` (new) removes anonymous access to everything except submitting an application,
-  restricts the departure log and checkout receipts to staff, stops anonymous callers from
-  running `allocate_bed` / `check_out`, and deletes passwords that were copied into
-  `audit_log`.
-
-`017` creates an `app_users` table that exposes every staff password to anyone. If it is
-ever applied, apply `020` immediately after it; `020` removes that access.
-
-`020` was tested against a local PostgreSQL 16 database with migrations 001–019 applied
-(excluding the auth-seeding files 008–010).
-
-## Fixed in this review
-
-- The public application form reported success even when nothing reached the hostel; it
-  now shows an error and keeps the applicant's answers.
-- Uploaded photos and ID proofs were never saved to the database.
-- Staff passwords were shown in plain text in Settings and pre-filled into edit forms; an
-  account edited without a password silently received the password `admin123`.
-- The signed-in session record kept the staff password in browser storage.
-- The entrance kiosk had an "Exit Kiosk" button that opened the staff screens for anyone;
-  leaving the kiosk now needs the staff password. The PIN lockout survives a page reload.
-- The login page offered a "reset lockout" button to anyone; lockouts now persist and grow.
-- Store staff could open hostel screens by typing the address; routes are now checked by role.
-- Resident entrance PINs were shown in clear on the checkout screen.
-- CSV exports could carry spreadsheet formulas typed into the public form.
-
-## Known limits that remain
-
-- Lockouts (login and kiosk) are enforced in the browser only. They slow casual guessing;
-  they are not a server-side control.
-- Applicant documents are stored as base64 text in the `documents` table rather than in
-  Supabase Storage. They are covered by row level security, but Storage with signed URLs
-  would be the better home.
-- Leaked-password protection is switched off in Supabase Auth (Authentication → Policies).
+- `017_create_app_users.sql` is obsolete (the table it creates exposed passwords and is no longer
+  used). Skip it; if it was applied, `020` removes the public access.
+- `021_enum_values.sql` must be applied and committed before `022`, because PostgreSQL cannot use
+  a new enum value in the transaction that adds it. For the same reason apply `021` before
+  `015` and `018` when each file runs in a single transaction.

@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { useAction } from '@/lib/useAction'
 import { PageHeader, ModuleTabs } from '@/components/ModuleTabs'
 import { StatCard } from '@/components/StatCard'
 import { useAuth } from '@/contexts/AuthContext'
@@ -26,6 +27,7 @@ export function AttendancePage() {
     attendanceStats
   } = useDemoData()
   const { profile } = useAuth()
+  const { run, busy } = useAction()
   const navigate = useNavigate()
   const { addToast } = useToast()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -47,19 +49,19 @@ export function AttendancePage() {
     return activeResidents.filter(r => getResidentAttendanceStatus(r.id).status === 'OUT')
   }, [activeResidents, getResidentAttendanceStatus])
 
-  const handleManualSubmit = () => {
+  const handleManualSubmit = async () => {
     if (!selectedResidentId) {
       addToast({ type: 'error', title: 'Select Resident', description: 'Please select a resident to record movement.' })
       return
     }
 
     const res = activeResidents.find(r => r.id === selectedResidentId)
-    recordAttendanceMovement(
+    const saved = await run(() => recordAttendanceMovement(
       selectedResidentId,
       manualDirection,
-      manualNote.trim() || `Manual entry by ${profile?.name || 'Staff'}`,
-      profile?.name || 'Staff'
-    )
+      manualNote.trim() || `Manual entry by ${profile?.name || 'Staff'}`
+    ), 'Movement not saved')
+    if (!saved.ok) return
 
     addToast({
       type: 'success',
@@ -286,7 +288,7 @@ export function AttendancePage() {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setShowManualModal(false)}>Cancel</Button>
-          <Button onClick={handleManualSubmit} disabled={!selectedResidentId}>Save Movement</Button>
+          <Button onClick={handleManualSubmit} disabled={!selectedResidentId || busy}>{busy ? 'Saving…' : 'Save movement'}</Button>
         </DialogFooter>
       </Dialog>
     </div>

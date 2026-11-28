@@ -59,6 +59,7 @@ export function PaymentsPage() {
   const receiptPrintRef = useRef<HTMLDivElement>(null)
   const [overpayment, setOverpayment] = useState<{ data: PaymentFormData; balance: number } | null>(null)
   const lastPrefillKey = useRef('')
+  const [saving, setSaving] = useState(false)
 
   const currentMonth = currentMonthIST()
 
@@ -123,8 +124,8 @@ export function PaymentsPage() {
     return storeSales.reduce((s, x) => s + x.total, 0)
   }, [sales, currentMonth])
 
-  const storeAccountBalance = cashAccounts.find(a => a.id === 'ca-2')?.balance || 0
-  const rentAccountBalance = cashAccounts.find(a => a.id === 'ca-3')?.balance || 0
+  const storeAccountBalance = cashAccounts.find(a => a.kind === 'store_counter')?.balance || 0
+  const rentAccountBalance = cashAccounts.find(a => a.kind === 'rent_collection')?.balance || 0
 
   const grandTotal = bankTotal + upiTotal + rentCashTotal
 
@@ -164,16 +165,16 @@ export function PaymentsPage() {
     return list.sort((a, b) => b.sale_date.localeCompare(a.sale_date))
   }, [sales, search])
 
-  const savePayment = (data: PaymentFormData) => {
+  const savePayment = async (data: PaymentFormData) => {
+    if (saving) return
+    setSaving(true)
     try {
-      const payment = addPayment({
+      const payment = await addPayment({
         resident_id: data.resident_id,
         period_month: data.period_month,
         amount: data.amount,
-        paid_on: todayIST(),
         mode: data.mode,
         reference: data.reference || null,
-        received_by: profile?.name || 'Staff',
       })
       addToast({
         type: 'success',
@@ -190,6 +191,8 @@ export function PaymentsPage() {
         title: 'Payment not recorded',
         description: err instanceof Error ? err.message : 'Please try again.'
       })
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -200,7 +203,7 @@ export function PaymentsPage() {
       setOverpayment({ data, balance })
       return
     }
-    savePayment(data)
+    return savePayment(data)
   }
 
   const handleExport = () => {
@@ -604,7 +607,7 @@ export function PaymentsPage() {
 
           <DialogFooter>
             <Button variant="outline" type="button" onClick={() => setShowForm(false)}>Cancel</Button>
-            <Button type="submit">Save & show receipt</Button>
+            <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save & show receipt'}</Button>
           </DialogFooter>
         </form>
       </Dialog>
@@ -623,7 +626,7 @@ export function PaymentsPage() {
             </p>
             <DialogFooter>
               <Button variant="outline" type="button" onClick={() => setOverpayment(null)}>Go back and fix</Button>
-              <Button type="button" onClick={() => savePayment(overpayment.data)}>
+              <Button type="button" disabled={saving} onClick={() => savePayment(overpayment.data)}>
                 Record {formatCurrency(overpayment.data.amount)} anyway
               </Button>
             </DialogFooter>

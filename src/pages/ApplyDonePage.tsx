@@ -10,6 +10,7 @@ export function ApplyDonePage() {
   const location = useLocation()
   const refNo: string | undefined = location.state?.refNo
   const applicantName: string = location.state?.name || 'Applicant'
+  const missingDocuments: string[] = location.state?.missingDocuments || []
 
   // This page is only meaningful straight after a successful submission
   if (!refNo) return <Navigate to="/apply" replace />
@@ -51,6 +52,16 @@ export function ApplyDonePage() {
               </p>
             </div>
           </div>
+
+          {missingDocuments.length > 0 && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-left text-xs text-amber-900" role="alert">
+              <p className="font-semibold">Some files could not be uploaded</p>
+              <p className="mt-0.5">
+                Your application is saved, but we did not receive: {missingDocuments.join(', ')}. Please bring a copy
+                when you visit the hostel, or send it to the hostel on WhatsApp.
+              </p>
+            </div>
+          )}
 
           {/* Reference Number Box */}
           <div className="bg-primary/5 border rounded-xl p-4 space-y-1">

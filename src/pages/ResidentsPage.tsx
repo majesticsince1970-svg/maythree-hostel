@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { useAction } from '@/lib/useAction'
 import { PageHeader } from '@/components/ModuleTabs'
 import { useAuth } from '@/contexts/AuthContext'
 import { useToast } from '@/components/ui/toast'
@@ -34,8 +35,9 @@ const statusLabel: Record<ResidentStatus, string> = {
 
 export function ResidentsPage() {
   const navigate = useNavigate()
-  const { residents, payments, rentDueList, resetResidentPin } = useDemoData()
+  const { residents, payments, rentDueList, resetResidentPin, markAdvanceReceived } = useDemoData()
   const { isAdmin } = useAuth()
+  const { run, busy } = useAction()
   const { addToast } = useToast()
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -240,7 +242,28 @@ export function ResidentsPage() {
                 <div><p className="text-muted-foreground">Phone</p><p className="font-medium">{selected.application?.phone}</p></div>
                 <div><p className="text-muted-foreground">Check-in</p><p className="font-medium">{formatDate(selected.check_in_date)}</p></div>
                 <div><p className="text-muted-foreground">Monthly Rent</p><p className="font-medium">{formatCurrency(selected.monthly_rent)}</p></div>
-                <div><p className="text-muted-foreground">Deposit</p><p className="font-medium">{formatCurrency(selected.deposit_amount)}</p></div>
+                <div>
+                  <p className="text-muted-foreground">Advance (deposit)</p>
+                  <p className="font-medium">{formatCurrency(selected.deposit_amount)}</p>
+                  {selected.advance_received === false && selected.deposit_amount > 0 && (selected.status === 'active' || selected.status === 'notice') && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <Badge variant="warning" className="text-[10px]">Not received yet</Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        disabled={busy}
+                        onClick={async () => {
+                          const result = await run(() => markAdvanceReceived(selected.id), 'Advance not recorded')
+                          if (result.ok) addToast({ type: 'success', title: 'Advance recorded', description: `${formatCurrency(selected.deposit_amount)} added to Rent Cash.` })
+                        }}
+                      >
+                        Mark as received
+                      </Button>
+                    </div>
+                  )}
+                </div>
                 {/* S2: Mask entrance PIN behind Show tap, and hide for non-admin roles */}
                 {isAdmin && (
                   <div>
@@ -269,10 +292,12 @@ export function ResidentsPage() {
                           variant="ghost"
                           size="sm"
                           className="h-6 px-1.5 text-xs text-primary"
-                          onClick={() => {
-                            const pin = resetResidentPin(selected.id)
+                          disabled={busy}
+                          onClick={async () => {
+                            const result = await run(() => resetResidentPin(selected.id), 'PIN not changed')
+                            if (!result.ok) return
                             setShowPin(true)
-                            addToast({ type: 'success', title: 'New PIN issued', description: `Give ${selected.application?.full_name || 'the resident'} her new PIN: ${pin}` })
+                            addToast({ type: 'success', title: 'New PIN issued', description: `Give ${selected.application?.full_name || 'the resident'} her new PIN: ${result.value}` })
                           }}
                         >
                           New PIN

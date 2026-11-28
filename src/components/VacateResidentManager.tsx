@@ -44,7 +44,7 @@ export function VacateResidentManager() {
     vacatedResidents,
     checkoutReceipts,
     checkoutRentRule,
-    setCheckoutRentRule,
+    accountByKind,
     vacateResident
   } = useDemoData()
   const { profile } = useAuth()
@@ -66,7 +66,7 @@ export function VacateResidentManager() {
   const [notes, setNotes] = useState<string>('')
   const [paymentMode, setPaymentMode] = useState<'cash' | 'UPI' | 'bank'>('cash')
   const [paymentReference, setPaymentReference] = useState<string>('')
-  const [selectedAccountId, setSelectedAccountId] = useState<string>('ca-3') // Default to Rent Cash
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('') // set from the payment mode below
 
   // Local Rent Rule Override for this settlement
   const [localRentRule, setLocalRentRule] = useState<'per_day' | 'full_month'>(checkoutRentRule)
@@ -126,11 +126,14 @@ export function VacateResidentManager() {
 
   // The ledger that pays or receives the money follows the payment mode
   useEffect(() => {
-    setSelectedAccountId(paymentMode === 'cash' ? 'ca-3' : paymentMode === 'UPI' ? 'ca-5' : 'ca-4')
-  }, [paymentMode])
+    const kind = paymentMode === 'cash' ? 'rent_collection' : paymentMode === 'UPI' ? 'upi' : 'bank'
+    setSelectedAccountId(accountByKind(kind)?.id || '')
+  }, [paymentMode, accountByKind])
 
   // Advance security deposit held at admission
-  const depositHeld = selectedResident?.deposit_amount || 0
+  // Only an advance that was actually collected can be set against dues or refunded
+  const advancePending = selectedResident?.advance_received === false && (selectedResident?.deposit_amount || 0) > 0
+  const depositHeld = advancePending ? 0 : (selectedResident?.deposit_amount || 0)
   const monthlyRent = selectedResident?.monthly_rent || 0
 
   const today = todayIST()
@@ -332,7 +335,7 @@ export function VacateResidentManager() {
       const effectiveReason = reason === 'Other' && customReason.trim() ? customReason.trim() : reason
       const advanceStatus = settlementType === 'refund' ? 'Returned' : 'Adjusted'
 
-      const result = vacateResident({
+      const result = await vacateResident({
         residentId: selectedResident.id,
         vacateDate,
         reason: effectiveReason,
@@ -524,7 +527,9 @@ export function VacateResidentManager() {
                       1. Advance (Security Deposit) Paid at Admission
                     </div>
                     <div className="text-[11px] text-emerald-800 dark:text-emerald-300">
-                      Eligible for refund after deducting pending rent and damages
+                      {advancePending
+                        ? `An advance of ${formatCurrency(selectedResident.deposit_amount)} was agreed but never recorded as received, so it is not counted.`
+                        : 'Eligible for refund after deducting pending rent and damages'}
                     </div>
                   </div>
                 </div>

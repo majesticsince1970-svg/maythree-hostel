@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { useAction } from '@/lib/useAction'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -48,21 +49,18 @@ export function StoreStockPage() {
       }
     })
 
+  const { run, busy } = useAction()
   const countedNumber = Number(countedQty)
   const countIsValid = countedQty.trim() !== '' && Number.isInteger(countedNumber) && countedNumber >= 0
   const damageNumber = Number(damageQty)
   const damageIsValid = damageQty.trim() !== '' && Number.isInteger(damageNumber) && damageNumber >= 1 && damageNumber <= systemQty
 
-  const handlePhysicalCount = () => {
+  const handlePhysicalCount = async () => {
     if (!selectedProductId || !countIsValid) return
     const reason = countReason.trim() || 'Stock matches'
 
-    try {
-      recordStockAdjustment(selectedProductId, countedNumber, reason)
-    } catch (err) {
-      addToast({ type: 'error', title: 'Count not saved', description: err instanceof Error ? err.message : 'Please try again.' })
-      return
-    }
+    const saved = await run(() => recordStockAdjustment(selectedProductId, countedNumber, reason), 'Count not saved')
+    if (!saved.ok) return
 
     addToast({
       type: difference === 0 ? 'success' : 'info',
@@ -77,15 +75,11 @@ export function StoreStockPage() {
     setCountReason('')
   }
 
-  const handleDamage = () => {
+  const handleDamage = async () => {
     if (!selectedProductId || !damageIsValid || !damageReason.trim()) return
 
-    try {
-      recordDamageExpiry(selectedProductId, damageNumber, damageType, damageReason.trim())
-    } catch (err) {
-      addToast({ type: 'error', title: 'Write-off not saved', description: err instanceof Error ? err.message : 'Please try again.' })
-      return
-    }
+    const saved = await run(() => recordDamageExpiry(selectedProductId, damageNumber, damageType, damageReason.trim()), 'Write-off not saved')
+    if (!saved.ok) return
 
     addToast({
       type: 'info',
@@ -262,7 +256,7 @@ export function StoreStockPage() {
           <Button variant="outline" onClick={() => { setShowCount(false); setSelectedProductId(''); setCountedQty(''); setCountReason('') }}>Cancel</Button>
           <Button
             onClick={handlePhysicalCount}
-            disabled={!selectedProductId || !countIsValid || (difference !== 0 && !countReason.trim())}
+            disabled={busy || !selectedProductId || !countIsValid || (difference !== 0 && !countReason.trim())}
           >
             Submit Count
           </Button>
@@ -333,7 +327,7 @@ export function StoreStockPage() {
           <Button
             variant="destructive"
             onClick={handleDamage}
-            disabled={!selectedProductId || !damageIsValid || !damageReason.trim()}
+            disabled={busy || !selectedProductId || !damageIsValid || !damageReason.trim()}
           >
             Record Write-off
           </Button>

@@ -20,6 +20,7 @@ const SettingsPage = lazy(() => import('@/pages/SettingsPage').then(m => ({ defa
 const ApplyPage = lazy(() => import('@/pages/ApplyPage').then(m => ({ default: m.ApplyPage })))
 const ApplyDonePage = lazy(() => import('@/pages/ApplyDonePage').then(m => ({ default: m.ApplyDonePage })))
 const LoginPage = lazy(() => import('@/pages/LoginPage').then(m => ({ default: m.LoginPage })))
+const ChangePasswordPage = lazy(() => import('@/pages/ChangePasswordPage').then(m => ({ default: m.ChangePasswordPage })))
 
 const HOSTEL_ROLES: StaffRole[] = ['admin', 'staff']
 const STORE_ROLES: StaffRole[] = ['admin', 'staff', 'store_staff']
@@ -45,11 +46,13 @@ function NoProfile() {
 }
 
 function ProtectedRoute({ children, allowedRoles }: { children: React.ReactNode; allowedRoles?: StaffRole[] }) {
-  const { user, profile, loading } = useAuth()
+  const { user, profile, loading, mustChangePassword } = useAuth()
 
   if (loading) return <PageLoading />
   if (!user) return <Navigate to="/login" replace />
   if (!profile) return <NoProfile />
+  // A password set by someone else (or a known default) must be replaced before anything else
+  if (mustChangePassword) return <ChangePasswordPage forced />
   if (allowedRoles && !allowedRoles.includes(profile.role)) {
     return <Navigate to={homeFor(profile.role)} replace />
   }
@@ -75,6 +78,8 @@ export default function App() {
           <Route path="/apply" element={<ApplyPage />} />
           <Route path="/apply/done" element={<ApplyDonePage />} />
           <Route path="/login" element={user ? <Navigate to={home} replace /> : <LoginPage />} />
+
+          <Route path="/change-password" element={<ProtectedRoute><ChangePasswordPage /></ProtectedRoute>} />
 
           {/* Full-screen entrance kiosk (no sidebar) */}
           <Route
