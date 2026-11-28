@@ -1,4 +1,4 @@
-import { useLocation, Link } from 'react-router-dom'
+import { useLocation, Link, Navigate } from 'react-router-dom'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -8,8 +8,11 @@ import { CheckCircle2, Clock, Phone, Mail, MapPin, ArrowLeft, Printer } from 'lu
 
 export function ApplyDonePage() {
   const location = useLocation()
-  const refNo = location.state?.refNo || 'HST-2026-XXXX'
-  const applicantName = location.state?.name || 'Applicant'
+  const refNo: string | undefined = location.state?.refNo
+  const applicantName: string = location.state?.name || 'Applicant'
+
+  // This page is only meaningful straight after a successful submission
+  if (!refNo) return <Navigate to="/apply" replace />
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-primary/5 via-background to-background flex items-center justify-center p-4">
@@ -30,7 +33,7 @@ export function ApplyDonePage() {
 
           {/* Heading */}
           <div className="space-y-1">
-            <h1 className="text-xl font-bold text-foreground">Application Submitted Successfully</h1>
+            <h1 className="text-xl font-bold text-foreground">Application received</h1>
             <p className="text-xs text-muted-foreground">
               Thank you, <strong className="text-foreground">{applicantName}</strong>. Your admission request has been recorded.
             </p>
@@ -41,10 +44,10 @@ export function ApplyDonePage() {
             <Clock className="h-5 w-5 text-amber-600 shrink-0" />
             <div className="text-xs">
               <p className="font-semibold text-amber-900 dark:text-amber-300">
-                Application submitted successfully. Awaiting admin approval.
+                Waiting for the hostel to review it.
               </p>
               <p className="text-amber-800/80 dark:text-amber-400 text-[11px] mt-0.5">
-                Our hostel warden & admin team will review your submitted documents and allocate a room.
+                The warden will check your details and call you on your mobile number about your room.
               </p>
             </div>
           </div>
@@ -59,7 +62,7 @@ export function ApplyDonePage() {
             <p className="text-xs text-muted-foreground">Application Reference Number</p>
             <p className="text-2xl font-mono font-extrabold text-primary tracking-wider">{refNo}</p>
             <p className="text-[11px] text-muted-foreground">
-              Please save or screenshot this number for follow-up
+              Take a screenshot of this number. Quote it when you call the hostel.
             </p>
           </div>
 

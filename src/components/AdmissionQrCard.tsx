@@ -18,15 +18,15 @@ export function AdmissionQrCard() {
 
   const publicApplyUrl = typeof window !== 'undefined' ? `${window.location.origin}/apply` : '/apply'
 
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(publicApplyUrl)
-    setCopied(true)
-    addToast({
-      type: 'success',
-      title: 'Link Copied',
-      description: 'Public admission link copied to clipboard.'
-    })
-    setTimeout(() => setCopied(false), 2000)
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(publicApplyUrl)
+      setCopied(true)
+      addToast({ type: 'success', title: 'Link copied', description: 'Share it with applicants on WhatsApp or SMS.' })
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      addToast({ type: 'error', title: 'Could not copy', description: `Copy it manually: ${publicApplyUrl}` })
+    }
   }
 
   const handleDownloadPng = () => {

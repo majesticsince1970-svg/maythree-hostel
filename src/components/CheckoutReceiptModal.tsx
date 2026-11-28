@@ -28,53 +28,57 @@ export function CheckoutReceiptModal({ receipt, open, onClose }: CheckoutReceipt
   }
 
   const isRefund = receipt.settlement_type === 'refund'
+  // Rent the resident paid beyond what was due (e.g. a full month paid, left mid-month)
+  const advanceRentCredit = (receipt.rent_breakdown || []).reduce(
+    (sum, item) => sum + Math.max(0, item.amount_paid - item.rent_due), 0
+  )
+  const settlementLabel = receipt.settlement_type === 'refund'
+    ? 'AMOUNT REFUNDED TO RESIDENT'
+    : receipt.settlement_type === 'collected'
+      ? 'BALANCE COLLECTED FROM RESIDENT'
+      : 'ACCOUNT SETTLED — NOTHING PAYABLE EITHER WAY'
 
   // Calculate days stayed
   const admDate = new Date(receipt.admission_date)
   const coDate = new Date(receipt.checkout_date)
   const diffTime = Math.abs(coDate.getTime() - admDate.getTime())
-  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) || 1
+  // Inclusive of both the admission day and the checkout day, matching the rent calculation
+  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24)) + 1
 
   return (
-    <Dialog open={open} onClose={onClose}>
+    <Dialog open={open} onClose={onClose} size="lg">
       <div className="space-y-4">
         {/* Modal Top Bar (Hidden when printing) */}
         <DialogHeader className="no-print">
           <div className="flex items-center justify-between">
             <DialogTitle className="flex items-center gap-2 text-lg text-primary">
               <CheckCircle2 className="h-5 w-5 text-emerald-600" />
-              Checkout & Settlement Invoice
+              Checkout complete
             </DialogTitle>
             <Badge variant="outline" className="font-mono text-xs">
               {receipt.receipt_no}
             </Badge>
           </div>
           <DialogDescription className="text-xs">
-            Official A4 settlement voucher for resident checkout and hostel cash accounts.
+            Print this settlement receipt for the resident and the hostel file.
           </DialogDescription>
         </DialogHeader>
 
         {/* Action Controls (Hidden when printing) */}
-        <div className="flex items-center justify-between gap-2 p-2.5 bg-muted/50 rounded-xl border no-print">
-          <div className="text-xs text-muted-foreground flex items-center gap-1.5 pl-1">
-            <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
-            <span className="font-medium text-foreground">Standard A4 Document Format · Direct Print or PDF Export</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button size="sm" onClick={handlePrint} className="text-xs h-8 gap-1.5 bg-[#10375C] hover:bg-[#10375C]/90 text-white font-semibold">
-              <Printer className="h-3.5 w-3.5" />
-              Print A4 Receipt
-            </Button>
-            <Button size="sm" variant="outline" onClick={onClose} className="text-xs h-8">
-              Close
-            </Button>
-          </div>
+        <div className="flex flex-wrap items-center gap-2 no-print">
+          <Button onClick={handlePrint} className="flex-1 gap-1.5 sm:flex-none">
+            <Printer className="h-4 w-4" />
+            Print receipt
+          </Button>
+          <Button variant="outline" onClick={onClose} className="flex-1 sm:flex-none">
+            Done
+          </Button>
         </div>
 
         {/* ── ISOLATED A4 PRINTABLE DOCUMENT ── */}
-        <div ref={printableRef} className="border border-neutral-200 rounded-xl overflow-hidden shadow-sm max-h-[75vh] overflow-y-auto">
+        <div ref={printableRef} className="border border-neutral-200 rounded-xl overflow-hidden shadow-sm">
           <PrintTemplate
-            documentTitle="TAX INVOICE / CHECKOUT SETTLEMENT RECEIPT"
+            documentTitle="CHECKOUT SETTLEMENT RECEIPT"
             referenceNo={receipt.receipt_no}
             date={formatDate(receipt.checkout_date)}
             guestDetails={{
@@ -123,15 +127,18 @@ export function CheckoutReceiptModal({ receipt, open, onClose }: CheckoutReceipt
                       <p className="font-semibold text-neutral-900">Less: Pending Rent & Dues</p>
                       {receipt.rent_breakdown && receipt.rent_breakdown.length > 0 ? (
                         <div className="mt-1 pl-3 space-y-0.5 text-[11px] text-neutral-600">
-                          {receipt.rent_breakdown.map((item, idx) => (
+                          {receipt.rent_breakdown.filter(item => item.balance > 0).map((item, idx) => (
                             <div key={idx} className="flex justify-between pr-2">
                               <span>• {item.label} (Due: {formatCurrency(item.rent_due)}, Paid: {formatCurrency(item.amount_paid)})</span>
                               <span className="font-mono text-neutral-800">{formatCurrency(item.balance)}</span>
                             </div>
                           ))}
+                          {receipt.pending_rent_deducted === 0 && <p>No pending rent dues</p>}
                         </div>
                       ) : (
-                        <p className="text-[11px] text-neutral-500 pl-3">No pending rent dues</p>
+                        <p className="text-[11px] text-neutral-500 pl-3">
+                          {receipt.pending_rent_deducted > 0 ? 'Unpaid rent up to the checkout date' : 'No pending rent dues'}
+                        </p>
                       )}
                     </td>
                     <td className="p-2.5 text-right font-mono font-semibold text-rose-600">
@@ -162,11 +169,32 @@ export function CheckoutReceiptModal({ receipt, open, onClose }: CheckoutReceipt
                     </td>
                   </tr>
 
+                  {/* 4. Rent paid in advance, returned */}
+                  {advanceRentCredit > 0 && (
+                    <tr className="bg-neutral-50/60">
+                      <td className="p-2.5 text-center font-mono">4</td>
+                      <td className="p-2.5">
+                        <p className="font-semibold text-neutral-900">Add: Rent paid in advance for days not stayed</p>
+                        <div className="mt-1 pl-3 space-y-0.5 text-[11px] text-neutral-600">
+                          {(receipt.rent_breakdown || []).filter(item => item.amount_paid > item.rent_due).map((item, idx) => (
+                            <div key={idx} className="flex justify-between pr-2">
+                              <span>• {item.label} (Due: {formatCurrency(item.rent_due)}, Paid: {formatCurrency(item.amount_paid)})</span>
+                              <span className="font-mono text-neutral-800">{formatCurrency(item.amount_paid - item.rent_due)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="p-2.5 text-right font-mono font-semibold text-emerald-700">
+                        + {formatCurrency(advanceRentCredit)}
+                      </td>
+                    </tr>
+                  )}
+
                   {/* Final Net Settlement Row */}
                   <tr className="border-t-2 border-neutral-900 bg-[#10375C]/10 font-bold text-sm">
                     <td className="p-3 text-center font-bold">#</td>
                     <td className="p-3 text-neutral-900">
-                      {isRefund ? 'FINAL REFUND AMOUNT ISSUED TO RESIDENT' : 'BALANCE AMOUNT PAYABLE BY RESIDENT'}
+                      {settlementLabel}
                       <span className="block text-[10px] text-neutral-600 font-normal uppercase">
                         Payment Mode: {receipt.payment_mode}
                       </span>

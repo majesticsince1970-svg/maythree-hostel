@@ -1,6 +1,8 @@
 import { useState, useMemo } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { PageHeader, ModuleTabs } from '@/components/ModuleTabs'
+import { StatCard } from '@/components/StatCard'
 import { useAuth } from '@/contexts/AuthContext'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -83,99 +85,39 @@ export function AttendancePage() {
   )
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <Clock className="h-6 w-6 text-primary" />
-            Attendance (In / Out)
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            Real-time hostel ingress/egress, PIN kiosk status, and movement history
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowManualModal(true)}
-            className="text-xs"
-          >
-            <ArrowRightLeft className="h-3.5 w-3.5 mr-1.5" />
-            Manual Entry
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => navigate('/attendance/kiosk')}
-            className="text-xs shadow-sm bg-gradient-to-r from-primary to-primary/90"
-          >
-            <Tablet className="h-3.5 w-3.5 mr-1.5" />
-            Launch Entrance Kiosk
-          </Button>
-        </div>
+      <PageHeader
+        title="Attendance"
+        icon={Clock}
+        description="Who is inside the hostel right now, and every IN / OUT movement"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => { setSelectedResidentId(''); setManualNote(''); setShowManualModal(true) }}>
+              <ArrowRightLeft /> Manual entry
+            </Button>
+            <Button size="sm" onClick={() => navigate('/attendance/kiosk')}>
+              <Tablet /> Open kiosk
+            </Button>
+          </>
+        }
+      />
+
+      <div className="grid grid-cols-3 gap-3">
+        <StatCard title="Residents" value={activeResidents.length} icon={UserCheck} />
+        <StatCard title="Inside now" value={insideResidents.length} icon={ArrowDownRight} iconColor="text-green-600" />
+        <StatCard title="Outside" value={outsideResidents.length} icon={ArrowUpRight} iconColor="text-amber-600" />
       </div>
 
-      {/* 3 Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card className="border-l-4 border-l-primary shadow-sm">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-muted-foreground">Total Active Residents</p>
-              <p className="text-3xl font-extrabold mt-1 text-foreground">{activeResidents.length}</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
-              <UserCheck className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-l-4 border-l-green-500 shadow-sm">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-muted-foreground">Inside Hostel Now</p>
-              <p className="text-3xl font-extrabold mt-1 text-green-600 dark:text-green-400">{insideResidents.length}</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-green-500/10 text-green-600 dark:text-green-400 flex items-center justify-center">
-              <ArrowDownRight className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-l-4 border-l-amber-500 shadow-sm">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-muted-foreground">Outside Hostel Now</p>
-              <p className="text-3xl font-extrabold mt-1 text-amber-600 dark:text-amber-400">{outsideResidents.length}</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-              <ArrowUpRight className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Sub Tabs */}
-      <div className="flex flex-wrap items-center gap-2 p-1.5 bg-muted/60 rounded-xl border">
-        <Button
-          variant={currentTab === 'live' ? 'default' : 'ghost'}
-          size="sm"
-          className="text-xs h-9"
-          onClick={() => setSearchParams({ tab: 'live' })}
-        >
-          <UserCheck className="h-4 w-4 mr-1.5" />
-          Who is Inside / Outside
-        </Button>
-        <Button
-          variant={currentTab === 'log' ? 'default' : 'ghost'}
-          size="sm"
-          className="text-xs h-9"
-          onClick={() => setSearchParams({ tab: 'log' })}
-        >
-          <ArrowRightLeft className="h-4 w-4 mr-1.5" />
-          Daily Movement Log ({attendanceLogs.length})
-        </Button>
-      </div>
+      <ModuleTabs
+        label="Attendance views"
+        value={currentTab === 'log' ? 'log' : 'live'}
+        onChange={(tab) => setSearchParams({ tab })}
+        tabs={[
+          { value: 'live', label: 'Inside / outside', icon: UserCheck },
+          { value: 'log', label: `Movement log (${attendanceLogs.length})`, icon: ArrowRightLeft },
+        ]}
+      />
 
       {/* Content */}
       {currentTab === 'live' && (

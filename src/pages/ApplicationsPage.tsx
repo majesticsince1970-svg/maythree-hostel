@@ -9,7 +9,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/toast'
-import { formatDate, formatCurrency, cn } from '@/lib/utils'
+import { formatDate, formatCurrency, cn, todayIST, normalizeIndianMobile } from '@/lib/utils'
 import type { Application, ApplicationStatus, PaymentMode } from '@/types/database'
 import {
   Search, Eye, CheckCircle, XCircle, Clock, FileText, Phone,
@@ -32,7 +32,8 @@ export function ApplicationsPage() {
     updateApplicationStatus,
     updateApplicationDetails,
     allocateBed,
-    refreshApplications
+    refreshApplications,
+    loadApplicationDocuments
   } = useDemoData()
   const { profile, isAdmin } = useAuth()
   const { addToast } = useToast()
@@ -46,7 +47,13 @@ export function ApplicationsPage() {
   const [lastSyncTime, setLastSyncTime] = useState<Date>(new Date())
 
   // Dialogs
-  const [selectedApp, setSelectedApp] = useState<Application | null>(null)
+  const [selectedAppSnapshot, setSelectedApp] = useState<Application | null>(null)
+  // Always show the live record, so an approval, edit or freshly loaded document appears at once
+  const selectedApp = selectedAppSnapshot
+    ? (applications.find(a => a.id === selectedAppSnapshot.id) || selectedAppSnapshot)
+    : null
+  const selectedAppId = selectedAppSnapshot?.id
+  const [viewDocument, setViewDocument] = useState<{ title: string; src: string } | null>(null)
   const [editApp, setEditApp] = useState<Application | null>(null)
   const [rejectDialog, setRejectDialog] = useState(false)
   const [rejectNote, setRejectNote] = useState('')
@@ -55,45 +62,58 @@ export function ApplicationsPage() {
   // Allocation form state
   const [selectedRoomTypeId, setSelectedRoomTypeId] = useState('')
   const [selectedBedId, setSelectedBedId] = useState('')
-  const [checkInDate, setCheckInDate] = useState(new Date().toISOString().split('T')[0])
+  const [checkInDate, setCheckInDate] = useState(todayIST())
   const [customMonthlyRent, setCustomMonthlyRent] = useState('')
   const [depositAmount, setDepositAmount] = useState('')
   const [advanceReceived, setAdvanceReceived] = useState(true)
   const [advanceAccountId, setAdvanceAccountId] = useState('ca-3') // Rent Cash default
   const [isSubmitting, setIsSubmitting] = useState(false)
 
-  // Auto-refresh listener for admin panel (immediate fetch on mount + 4s polling)
+  // New submissions arrive through the live channel; this is a safety net: refresh when the
+  // screen is opened, when the tab is looked at again, and once a minute.
   useEffect(() => {
-    if (refreshApplications) {
-      refreshApplications()
+    const refresh = () => {
+      refreshApplications().then(() => setLastSyncTime(new Date()))
     }
-    const interval = setInterval(() => {
-      if (refreshApplications) {
-        refreshApplications()
-        setLastSyncTime(new Date())
-      }
-    }, 4000)
-    return () => clearInterval(interval)
+    refresh()
+    const interval = setInterval(refresh, 60000)
+    const onVisible = () => { if (document.visibilityState === 'visible') refresh() }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [refreshApplications])
+
+  // Uploaded files are fetched only for the application being looked at
+  useEffect(() => {
+    if (selectedAppId) loadApplicationDocuments(selectedAppId)
+  }, [selectedAppId, loadApplicationDocuments])
 
   const handleManualSync = async () => {
     setIsSyncing(true)
     try {
-      if (refreshApplications) {
-        await refreshApplications()
-      }
+      await refreshApplications()
       setLastSyncTime(new Date())
-      addToast({
-        type: 'info',
-        title: 'Real-Time Sync Complete',
-        description: 'New admission submissions have been checked and updated.'
-      })
-    } catch {
-      // Ignored
+      addToast({ type: 'info', title: 'Checked for new applications' })
     } finally {
       setIsSyncing(false)
     }
   }
+
+  // Applications fetched from the database carry the database's room-type ids
+  const localRoomTypeId = (id: string | null | undefined): string => {
+    if (!id) return ''
+    if (roomTypes.some(rt => rt.id === id)) return id
+    const byDatabaseId: Record<string, string> = {
+      '11111111-1111-1111-1111-111111111111': 'rt-1',
+      '22222222-2222-2222-2222-222222222222': 'rt-2',
+      '33333333-3333-3333-3333-333333333333': 'rt-3',
+    }
+    return byDatabaseId[id] || ''
+  }
+  const preferredRoomName = (app: Application): string =>
+    app.preferred_room_type?.name || roomTypes.find(rt => rt.id === localRoomTypeId(app.preferred_room_type_id))?.name || 'Any room'
 
   // Edit form state
   const [editForm, setEditForm] = useState({
@@ -116,12 +136,13 @@ export function ApplicationsPage() {
 
   // Pending counts
   const pendingCount = applications.filter(a => isPendingStatus(a.status)).length
-  const readyCount = applications.filter(a => a.status === 'approved' && !a.review_note?.includes('bed allocated')).length
+  const admittedAppIds = new Set(residents.map(r => r.application_id))
+  const readyCount = applications.filter(a => a.status === 'approved' && !a.review_note?.includes('bed allocated') && !admittedAppIds.has(a.id)).length
   const rejectedCount = applications.filter(a => a.status === 'rejected').length
 
   // Set of application IDs that already hold an active bed / resident record (H2)
   const activeResidentAppIds = useMemo(() => {
-    return new Set(residents.filter(r => r.status === 'active').map(r => r.application_id))
+    return new Set(residents.filter(r => r.status === 'active' || r.status === 'notice').map(r => r.application_id))
   }, [residents])
 
   // Filtered applications
@@ -153,7 +174,7 @@ export function ApplicationsPage() {
       .map(b => {
         const room = rooms.find(r => r.id === b.room_id)
         const rt = roomTypes.find(t => t.id === room?.room_type_id)
-        const hasAC = room ? (acRooms.has(room.id) || ['217', '218', '219'].includes(room.room_no)) : false
+        const hasAC = room ? (acRooms.has(room.id) || acRooms.has(`room-${room.room_no}`)) : false
         return { bed: b, room, roomType: rt, hasAC }
       })
   }, [selectedRoomTypeId, beds, rooms, roomTypes, acRooms])
@@ -182,15 +203,36 @@ export function ApplicationsPage() {
   // Save Edit
   const handleSaveEdit = () => {
     if (!editApp) return
-    updateApplicationDetails(editApp.id, editForm)
+    const phone = normalizeIndianMobile(editForm.phone)
+    const emergencyPhone = normalizeIndianMobile(editForm.emergency_phone)
+    if (editForm.full_name.trim().length < 2) {
+      addToast({ type: 'error', title: 'Enter the applicant\u2019s full name' })
+      return
+    }
+    if (!phone) {
+      addToast({ type: 'error', title: 'Check the mobile number', description: 'Enter a 10-digit Indian mobile number.' })
+      return
+    }
+    if (!emergencyPhone) {
+      addToast({ type: 'error', title: 'Check the emergency contact number', description: 'Enter a 10-digit Indian mobile number.' })
+      return
+    }
+    if (editForm.email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(editForm.email.trim())) {
+      addToast({ type: 'error', title: 'Check the email address' })
+      return
+    }
+    updateApplicationDetails(editApp.id, {
+      ...editForm,
+      full_name: editForm.full_name.trim(),
+      phone,
+      emergency_phone: emergencyPhone,
+      email: editForm.email.trim() || null,
+    })
     addToast({
       type: 'success',
       title: 'Details Updated',
       description: `Applicant ${editForm.full_name}'s information has been corrected.`
     })
-    if (selectedApp?.id === editApp.id) {
-      setSelectedApp({ ...selectedApp, ...editForm })
-    }
     setEditApp(null)
   }
 
@@ -207,24 +249,29 @@ export function ApplicationsPage() {
 
   // Open Allocation
   const handleOpenAllocate = (app: Application) => {
-    if (app.status !== 'approved') {
-      updateApplicationStatus(app.id, 'approved', 'Verified and approved by staff. Ready for room allocation.')
+    if (activeResidentAppIds.has(app.id)) {
+      addToast({ type: 'error', title: 'Already admitted', description: `${app.full_name} already holds a bed.` })
+      return
     }
     setSelectedApp(app)
-    if (app.preferred_room_type_id) {
-      setSelectedRoomTypeId(app.preferred_room_type_id)
-      const rt = roomTypes.find(t => t.id === app.preferred_room_type_id)
-      if (rt) {
-        setCustomMonthlyRent(String(rt.rent_per_head))
-        setDepositAmount(String(rt.rent_per_head * 2))
-      }
-    }
+    setSelectedBedId('')
+    setCheckInDate(todayIST())
+    setAdvanceReceived(true)
+    const preferredId = localRoomTypeId(app.preferred_room_type_id)
+    setSelectedRoomTypeId(preferredId)
+    const rt = roomTypes.find(t => t.id === preferredId)
+    setCustomMonthlyRent(rt ? String(rt.rent_per_head) : '')
+    setDepositAmount(rt ? String(rt.rent_per_head * 2) : '')
     setAllocateDialog(true)
   }
 
   // Confirm Bed Allocation
   const handleConfirmAllocate = () => {
-    if (!selectedApp || !selectedBedId || !checkInDate) return
+    if (!selectedApp || !selectedBedId || !checkInDate || isSubmitting) return
+    if (checkInDate > todayIST()) {
+      addToast({ type: 'error', title: 'Check the admission date', description: 'The admission date cannot be in the future.' })
+      return
+    }
 
     const rent = Number(customMonthlyRent)
     const deposit = Number(depositAmount)
@@ -264,7 +311,9 @@ export function ApplicationsPage() {
       addToast({
         type: 'success',
         title: 'Resident Enrolled Successfully',
-        description: `${selectedApp.full_name} allocated to bed. 4-digit PIN generated and advance posted to Cash Book.`
+        description: advanceReceived
+          ? `${selectedApp.full_name} now holds the bed. Her entrance PIN is on her resident profile, and the advance is in the cash book.`
+          : `${selectedApp.full_name} now holds the bed. The advance is NOT yet received — collect it and record it in the cash book.`
       })
 
       setAllocateDialog(false)
@@ -273,11 +322,11 @@ export function ApplicationsPage() {
       setSelectedRoomTypeId('')
       setDepositAmount('')
       setCustomMonthlyRent('')
-    } catch (err: any) {
+    } catch (err) {
       addToast({
         type: 'error',
-        title: 'Allocation Failed',
-        description: err.message || 'Error allocating bed.'
+        title: 'Bed not allocated',
+        description: err instanceof Error ? err.message : 'Please try again.'
       })
     } finally {
       setIsSubmitting(false)
@@ -302,95 +351,71 @@ export function ApplicationsPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="text-2xl font-bold flex items-center gap-2">
-            <ClipboardList className="h-6 w-6 text-primary" />
-            New Admission Verification & Approval
-          </h1>
-          <p className="text-muted-foreground text-sm">
-            Step 1: Review pending admissions → Step 2: Approve or Reject → Step 3: Allocate vacant bed & collect advance
+          <h2 className="text-lg font-semibold">New admissions</h2>
+          <p className="text-sm text-muted-foreground">
+            Review each application, approve or reject it, then allocate a bed and collect the advance.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 text-xs text-muted-foreground bg-muted/60 px-2.5 py-1.5 rounded-full border">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>Live Sync Active</span>
+        <div className="flex items-center gap-2">
+          <div className="relative min-w-0 flex-1 lg:w-72">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              aria-label="Search applications"
+              placeholder="Search name, reference, phone…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-9"
+            />
           </div>
           <Button
             variant="outline"
-            size="sm"
+            size="icon"
             onClick={handleManualSync}
             disabled={isSyncing}
-            className="text-xs h-9 gap-1.5"
+            aria-label="Check for new applications"
+            title={`Last checked ${lastSyncTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}`}
+            className="shrink-0"
           >
-            <RefreshCw className={cn("h-3.5 w-3.5", isSyncing && "animate-spin")} />
-            {isSyncing ? 'Syncing...' : 'Sync Submissions'}
+            <RefreshCw className={cn("h-4 w-4", isSyncing && "animate-spin")} />
           </Button>
-          <div className="relative w-full sm:w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search applicant name, ref, phone..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="pl-9 text-xs h-9"
-            />
-          </div>
         </div>
       </div>
 
-      {/* Verification Queue Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 p-1 bg-muted/60 rounded-xl border">
-        <Button
-          variant={tab === 'pending' ? 'default' : 'ghost'}
-          size="sm"
-          className="text-xs h-8 gap-1.5"
-          onClick={() => setTab('pending')}
-        >
-          <Clock className="h-3.5 w-3.5" />
-          Pending Approval
-          {pendingCount > 0 && (
-            <Badge variant="destructive" className="ml-1 text-[10px] px-1.5 py-0 h-4">
-              {pendingCount}
-            </Badge>
-          )}
-        </Button>
-
-        <Button
-          variant={tab === 'ready' ? 'default' : 'ghost'}
-          size="sm"
-          className="text-xs h-8 gap-1.5"
-          onClick={() => setTab('ready')}
-        >
-          <UserCheck className="h-3.5 w-3.5" />
-          Ready for Room Allocation
-          {readyCount > 0 && (
-            <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0 h-4 bg-emerald-100 text-emerald-800">
-              {readyCount}
-            </Badge>
-          )}
-        </Button>
-
-        <Button
-          variant={tab === 'rejected' ? 'default' : 'ghost'}
-          size="sm"
-          className="text-xs h-8 gap-1.5"
-          onClick={() => setTab('rejected')}
-        >
-          <XCircle className="h-3.5 w-3.5" />
-          Rejected ({rejectedCount})
-        </Button>
-
-        <Button
-          variant={tab === 'all' ? 'default' : 'ghost'}
-          size="sm"
-          className="text-xs h-8"
-          onClick={() => setTab('all')}
-        >
-          All Submissions ({applications.length})
-        </Button>
+      {/* Verification queue */}
+      <div role="tablist" aria-label="Application queues" className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 scrollbar-none sm:mx-0 sm:px-0">
+        {([
+          { value: 'pending', label: 'To review', count: pendingCount, icon: Clock, alert: true },
+          { value: 'ready', label: 'Ready for a bed', count: readyCount, icon: UserCheck, alert: false },
+          { value: 'rejected', label: 'Rejected', count: rejectedCount, icon: XCircle, alert: false },
+          { value: 'all', label: 'All', count: applications.length, icon: ClipboardList, alert: false },
+        ] as const).map((queue) => (
+          <button
+            key={queue.value}
+            type="button"
+            role="tab"
+            aria-selected={tab === queue.value}
+            onClick={() => setTab(queue.value)}
+            className={cn(
+              "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              tab === queue.value
+                ? "border-primary bg-primary/10 text-primary"
+                : "border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground"
+            )}
+          >
+            <queue.icon className="h-4 w-4" />
+            {queue.label}
+            <span className={cn(
+              "flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-bold",
+              queue.alert && queue.count > 0 ? "bg-destructive text-destructive-foreground" : "bg-muted text-muted-foreground"
+            )}>
+              {queue.count}
+            </span>
+          </button>
+        ))}
       </div>
 
       {/* Applications List */}
@@ -398,18 +423,25 @@ export function ApplicationsPage() {
         <Card className="border-dashed">
           <CardContent className="p-10 text-center space-y-2">
             <ClipboardList className="h-10 w-10 text-muted-foreground mx-auto opacity-50" />
-            <h3 className="font-semibold text-base">No Applications in this Queue</h3>
-            <p className="text-xs text-muted-foreground max-w-sm mx-auto">
-              {tab === 'pending'
-                ? 'All submitted applications have been reviewed! New submissions from the QR portal will appear here in real time.'
-                : 'No applications match your active filter.'}
+            <h3 className="font-semibold text-base">
+              {search ? 'No match' : tab === 'pending' ? 'Nothing to review' : 'Nothing here'}
+            </h3>
+            <p className="text-sm text-muted-foreground max-w-sm mx-auto">
+              {search
+                ? `No application matches "${search}".`
+                : tab === 'pending'
+                  ? 'New applications from the QR form appear here automatically.'
+                  : tab === 'ready'
+                    ? 'Approved applicants waiting for a bed appear here.'
+                    : 'No applications in this list yet.'}
             </p>
           </CardContent>
         </Card>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.map((app) => {
-            const isApproved = app.status === 'approved'
+            const isAllocated = activeResidentAppIds.has(app.id)
+            const isApproved = app.status === 'approved' && !isAllocated
             const isPending = isPendingStatus(app.status)
             const isRejected = app.status === 'rejected'
 
@@ -447,7 +479,8 @@ export function ApplicationsPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="h-7 w-7 text-muted-foreground hover:text-foreground shrink-0"
+                      className="-mr-2 -mt-1 text-muted-foreground hover:text-foreground shrink-0"
+                      aria-label={`View ${app.full_name}'s application`}
                       onClick={(e) => {
                         e.stopPropagation()
                         setSelectedApp(app)
@@ -468,7 +501,7 @@ export function ApplicationsPage() {
                     </p>
                     <p className="flex items-center gap-1.5">
                       <BedDouble className="h-3 w-3" />
-                      <span>Pref: <strong>{app.preferred_room_type?.name || 'Any Room'}</strong></span>
+                      <span>Prefers: <strong>{preferredRoomName(app)}</strong></span>
                       {app.preferred_ac === 'yes' && <span className="text-blue-600 font-semibold">(AC)</span>}
                     </p>
                   </div>
@@ -487,18 +520,19 @@ export function ApplicationsPage() {
                           <Button
                             size="sm"
                             variant="outline"
-                            className="text-xs h-7 px-2 gap-1"
+                            className="gap-1"
                             onClick={() => handleOpenEdit(app)}
                           >
-                            <Edit className="h-3 w-3" /> Edit
+                            <Edit className="h-3.5 w-3.5" /> Edit
                           </Button>
                         )}
-                        <div className="flex gap-1.5">
+                        <div className="ml-auto flex gap-2">
                           <Button
                             size="sm"
-                            variant="destructive"
-                            className="text-xs h-7 px-2"
+                            variant="outline"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                             onClick={() => {
+                              setRejectNote('')
                               setSelectedApp(app)
                               setRejectDialog(true)
                             }}
@@ -507,10 +541,10 @@ export function ApplicationsPage() {
                           </Button>
                           <Button
                             size="sm"
-                            className="text-xs h-7 px-2.5 gap-1 bg-emerald-600 hover:bg-emerald-700 text-white"
+                            className="gap-1 bg-emerald-600 hover:bg-emerald-700 text-white"
                             onClick={() => handleApproveOnly(app)}
                           >
-                            <CheckCircle className="h-3 w-3" /> Approve
+                            <CheckCircle className="h-3.5 w-3.5" /> Approve
                           </Button>
                         </div>
                       </>
@@ -518,13 +552,18 @@ export function ApplicationsPage() {
 
                     {isApproved && isStaff && (
                       <Button
-                        size="sm"
-                        className="w-full text-xs h-8 gap-1.5 shadow-sm"
+                        className="w-full gap-1.5"
                         onClick={() => handleOpenAllocate(app)}
                       >
-                        <BedDouble className="h-3.5 w-3.5" />
-                        Allocate Bed & Collect Advance
+                        <BedDouble className="h-4 w-4" />
+                        Allocate bed & collect advance
                       </Button>
+                    )}
+
+                    {isAllocated && (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                        <CheckCircle className="h-3.5 w-3.5" /> Admitted — see Residents
+                      </span>
                     )}
 
                     {isRejected && (
@@ -541,7 +580,19 @@ export function ApplicationsPage() {
       )}
 
       {/* ── Detail Inspection Dialog ── */}
-      <Dialog open={!!selectedApp && !allocateDialog && !rejectDialog && !editApp} onClose={() => setSelectedApp(null)}>
+      {/* Full-size document viewer */}
+      <Dialog open={!!viewDocument} onClose={() => setViewDocument(null)} size="lg">
+        {viewDocument && (
+          <div className="space-y-3">
+            <DialogHeader>
+              <DialogTitle>{viewDocument.title}</DialogTitle>
+            </DialogHeader>
+            <img src={viewDocument.src} alt={viewDocument.title} className="mx-auto max-h-[75vh] w-auto max-w-full rounded border" />
+          </div>
+        )}
+      </Dialog>
+
+      <Dialog open={!!selectedApp && !allocateDialog && !rejectDialog && !editApp && !viewDocument} onClose={() => setSelectedApp(null)} size="lg">
         {selectedApp && (
           <div className="space-y-4">
             <DialogHeader>
@@ -589,51 +640,54 @@ export function ApplicationsPage() {
                 </div>
               </div>
 
-              {/* Uploaded Documents / Photo Preview */}
+              {/* Uploaded documents: tap to view full size */}
               <div className="p-3 bg-muted/30 rounded-xl border space-y-2">
-                <span className="text-muted-foreground text-[10px] uppercase font-bold tracking-wider">Verification Documents & Uploads</span>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {/* Photo */}
-                  <div className="p-3 rounded-lg border bg-background text-center space-y-2">
-                    {selectedApp.documents?.find(d => d.kind === 'photo')?.storage_path ? (
-                      <img
-                        src={selectedApp.documents.find(d => d.kind === 'photo')!.storage_path}
-                        alt="Applicant Photo"
-                        className="h-24 w-24 mx-auto rounded-full object-cover border-2 border-primary/20 shadow-sm"
-                      />
-                    ) : (
-                      <div className="h-16 w-16 mx-auto rounded-full bg-primary/10 flex items-center justify-center font-bold text-lg text-primary">
-                        {selectedApp.full_name.charAt(0)}
+                <span className="text-muted-foreground text-[10px] uppercase font-bold tracking-wider">Uploaded documents</span>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {([
+                    { kind: 'photo', title: 'Applicant photo', required: true },
+                    { kind: 'id_proof', title: `${selectedApp.id_proof_type} (${selectedApp.id_proof_no})`, required: true },
+                    { kind: 'certificate', title: 'Certificate', required: false },
+                  ] as const).map((slot) => {
+                    const doc = selectedApp.documents?.find(d => d.kind === slot.kind)
+                    const src = doc?.storage_path || ''
+                    const isImage = src.startsWith('data:image')
+                    if (!doc && !slot.required) return null
+                    return (
+                      <div key={slot.kind} className="rounded-lg border bg-background p-3 text-center space-y-2">
+                        {isImage ? (
+                          <button
+                            type="button"
+                            onClick={() => setViewDocument({ title: slot.title, src })}
+                            className="mx-auto block rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            aria-label={`View ${slot.title} full size`}
+                          >
+                            <img src={src} alt={slot.title} className="mx-auto h-24 w-full max-w-[160px] rounded border bg-muted/20 object-cover" />
+                          </button>
+                        ) : src ? (
+                          <a
+                            href={src}
+                            download={`${selectedApp.ref_no}-${slot.kind}`}
+                            className="mx-auto flex h-24 w-full max-w-[160px] items-center justify-center rounded border bg-blue-50 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                          >
+                            Download file
+                          </a>
+                        ) : (
+                          <div className="mx-auto flex h-24 w-full max-w-[160px] items-center justify-center rounded border border-dashed bg-muted/30 px-2 text-xs text-muted-foreground">
+                            {doc ? 'Loading…' : 'Not received'}
+                          </div>
+                        )}
+                        <div>
+                          <span className="block break-words text-xs font-semibold">{slot.title}</span>
+                          {doc ? (
+                            <Badge variant="outline" className="mt-0.5 bg-emerald-50 text-[10px] text-emerald-700">Uploaded</Badge>
+                          ) : (
+                            <Badge variant="warning" className="mt-0.5 text-[10px]">Not received — ask the applicant</Badge>
+                          )}
+                        </div>
                       </div>
-                    )}
-                    <div>
-                      <span className="block font-semibold text-xs">Applicant Photo</span>
-                      <Badge variant="outline" className="text-[10px] text-emerald-600 bg-emerald-50 mt-0.5">
-                        {selectedApp.documents?.some(d => d.kind === 'photo') ? 'Photo Uploaded' : 'Photo Attached'}
-                      </Badge>
-                    </div>
-                  </div>
-
-                  {/* ID Proof */}
-                  <div className="p-3 rounded-lg border bg-background text-center space-y-2">
-                    {selectedApp.documents?.find(d => d.kind === 'id_proof')?.storage_path?.startsWith('data:image') ? (
-                      <img
-                        src={selectedApp.documents.find(d => d.kind === 'id_proof')!.storage_path}
-                        alt="ID Proof"
-                        className="h-24 w-full max-w-[180px] mx-auto rounded object-contain border bg-muted/20 p-1"
-                      />
-                    ) : (
-                      <div className="h-16 w-16 mx-auto rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center font-mono text-xs font-bold border border-blue-100">
-                        {selectedApp.id_proof_type}
-                      </div>
-                    )}
-                    <div>
-                      <span className="block font-semibold text-xs">{selectedApp.id_proof_type} ({selectedApp.id_proof_no})</span>
-                      <Badge variant="outline" className="text-[10px] text-emerald-600 bg-emerald-50 mt-0.5">
-                        {selectedApp.documents?.some(d => d.kind === 'id_proof') ? 'ID Proof Uploaded' : 'Verified ID'}
-                      </Badge>
-                    </div>
-                  </div>
+                    )
+                  })}
                 </div>
               </div>
 
@@ -663,7 +717,7 @@ export function ApplicationsPage() {
                     <Button
                       variant="destructive"
                       size="sm"
-                      onClick={() => setRejectDialog(true)}
+                      onClick={() => { setRejectNote(''); setRejectDialog(true) }}
                       className="text-xs"
                     >
                       <XCircle className="h-3.5 w-3.5 mr-1" /> Reject
@@ -680,20 +734,24 @@ export function ApplicationsPage() {
                       onClick={() => handleOpenAllocate(selectedApp)}
                       className="text-xs bg-[#10375C] hover:bg-[#10375C]/90 text-white ml-auto"
                     >
-                      <BedDouble className="h-3.5 w-3.5 mr-1" /> Approve & Allocate Bed
+                      <BedDouble className="h-3.5 w-3.5 mr-1" /> Allocate bed
                     </Button>
                   </>
                 )}
 
-                {selectedApp.status === 'approved' && (
+                {selectedApp.status === 'approved' && !activeResidentAppIds.has(selectedApp.id) && (
                   <Button
-                    size="sm"
                     onClick={() => handleOpenAllocate(selectedApp)}
-                    className="w-full text-xs h-9 gap-1.5 bg-[#10375C] hover:bg-[#10375C]/90 text-white"
+                    className="w-full gap-1.5"
                   >
                     <BedDouble className="h-4 w-4" />
-                    Allocate Bed & Advance Settlement
+                    Allocate bed & collect advance
                   </Button>
+                )}
+                {activeResidentAppIds.has(selectedApp.id) && (
+                  <p className="flex w-full items-center gap-1.5 text-sm font-medium text-emerald-700">
+                    <CheckCircle className="h-4 w-4" /> Admitted — manage her under Residents
+                  </p>
                 )}
               </div>
             )}

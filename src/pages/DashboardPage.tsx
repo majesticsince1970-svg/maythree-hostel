@@ -1,19 +1,86 @@
 import { useNavigate } from 'react-router-dom'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { useAuth } from '@/contexts/AuthContext'
 import { StatCard } from '@/components/StatCard'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { formatCurrency } from '@/lib/utils'
-import { BRAND } from '@/lib/brandConfig'
+import { cn, formatCurrency, todayIST, formatMonth, currentMonthIST, HOSTEL_TIME_ZONE } from '@/lib/utils'
+import type { LucideIcon } from 'lucide-react'
 import {
-  BedDouble, Users, UserPlus, ClipboardList, IndianRupee,
+  Users, ClipboardList, IndianRupee,
   TrendingUp, AlertTriangle, ShoppingCart, Wallet, ArrowRight,
-  UserCheck, Clock
+  UserCheck, Clock, ChevronRight, CreditCard, Tablet, CheckCircle2
 } from 'lucide-react'
+
+const LIST_LIMIT = 5
+
+function greeting(): string {
+  const hour = Number(new Intl.DateTimeFormat('en-IN', { hour: 'numeric', hour12: false, timeZone: HOSTEL_TIME_ZONE }).format(new Date()))
+  if (hour < 12) return 'Good morning'
+  if (hour < 17) return 'Good afternoon'
+  return 'Good evening'
+}
+
+interface AttentionItemProps {
+  icon: LucideIcon
+  tone: 'red' | 'amber' | 'blue'
+  title: string
+  detail: string
+  onClick: () => void
+}
+
+const ATTENTION_TONE: Record<AttentionItemProps['tone'], string> = {
+  red: 'bg-red-100 text-red-700',
+  amber: 'bg-amber-100 text-amber-700',
+  blue: 'bg-blue-100 text-blue-700',
+}
+
+function AttentionItem({ icon: Icon, tone, title, detail, onClick }: AttentionItemProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center gap-3 rounded-xl border bg-card p-3 text-left shadow-sm transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <span className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-lg", ATTENTION_TONE[tone])}>
+        <Icon className="h-5 w-5" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-semibold">{title}</span>
+        <span className="block truncate text-xs text-muted-foreground">{detail}</span>
+      </span>
+      <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+    </button>
+  )
+}
+
+function SectionCard({ title, icon: Icon, iconClass, actionLabel, onAction, children }: {
+  title: string
+  icon: LucideIcon
+  iconClass?: string
+  actionLabel: string
+  onAction: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 border-b py-3 sm:py-3">
+        <CardTitle className="flex items-center gap-2 text-base sm:text-base">
+          <Icon className={cn("h-4 w-4 text-primary", iconClass)} /> {title}
+        </CardTitle>
+        <Button variant="ghost" size="sm" onClick={onAction} className="-mr-2 shrink-0 text-xs text-primary">
+          {actionLabel} <ArrowRight className="h-3 w-3" />
+        </Button>
+      </CardHeader>
+      <CardContent className="pt-4 sm:pt-4">{children}</CardContent>
+    </Card>
+  )
+}
 
 export function DashboardPage() {
   const navigate = useNavigate()
+  const { profile, isAdmin } = useAuth()
   const {
     dashboardStats,
     applications,
@@ -25,247 +92,366 @@ export function DashboardPage() {
   } = useDemoData()
   const s = dashboardStats
 
-  const defaulters = rentDueList.filter(r => r.balance > 0)
-  const lowStockProducts = products.filter(p => (p.stock_on_hand || 0) <= p.reorder_level)
-  const todaysExpenses = expenses.filter(e => e.expense_date === new Date().toISOString().split('T')[0])
-  const todaysExpenseTotal = todaysExpenses.reduce((sum, e) => sum + e.amount, 0)
-  const pendingApps = applications.filter(a => a.status === 'submitted' || a.status === 'under_review')
+  const today = todayIST()
+  const defaulters = rentDueList.filter(r => r.balance > 0).sort((a, b) => b.balance - a.balance)
+  const totalOutstanding = defaulters.reduce((sum, d) => sum + d.balance, 0)
+  const lowStockProducts = products.filter(p => p.is_active && (p.stock_on_hand || 0) <= p.reorder_level)
+  const todaysExpenseTotal = expenses
+    .filter(e => e.expense_date === today && e.status !== 'rejected')
+    .reduce((sum, e) => sum + e.amount, 0)
+  const pendingApps = applications.filter(
+    a => a.status === 'pending_approval' || a.status === 'submitted' || a.status === 'under_review'
+  )
 
   const occupancyRate = s.total_beds > 0 ? Math.round((s.occupied / s.total_beds) * 100) : 0
+  const collectionRate = s.rent_due_this_month > 0
+    ? Math.min(100, Math.round((s.rent_collected_this_month / s.rent_due_this_month) * 100))
+    : 0
+  const totalCash = cashAccounts.reduce((sum, a) => sum + (a.balance || 0), 0)
+  const firstName = profile?.name?.split(' ')[0] || ''
+  const todayLabel = new Intl.DateTimeFormat('en-IN', {
+    weekday: 'long', day: 'numeric', month: 'long', timeZone: HOSTEL_TIME_ZONE,
+  }).format(new Date())
+
+  const bedSegments = [
+    { label: 'Occupied', count: s.occupied, className: 'bg-primary' },
+    { label: 'Reserved', count: s.reserved, className: 'bg-amber-400' },
+    { label: 'Maintenance', count: s.maintenance, className: 'bg-slate-400' },
+    { label: 'Vacant', count: s.vacant, className: 'bg-emerald-400' },
+  ]
+
+  const nothingNeedsAttention = pendingApps.length === 0 && defaulters.length === 0 && lowStockProducts.length === 0
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-5">
+      {/* Greeting + quick actions */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Hostel Operations Dashboard</h1>
-          <p className="text-muted-foreground text-sm">Real-time overview of {BRAND.name}</p>
+          <p className="text-sm text-muted-foreground">{todayLabel}</p>
+          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
+            {greeting()}{firstName ? `, ${firstName}` : ''}
+          </h1>
         </div>
-      </div>
-
-      {/* Key bed & application stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/rooms')}>
-          <StatCard title="Total Beds" value={s.total_beds} icon={BedDouble} subtitle={`${s.occupied} occupied`} />
-        </div>
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/rooms')}>
-          <StatCard title="Vacant Beds" value={s.vacant} icon={UserPlus} iconColor="text-green-600" subtitle="Ready for allocation" trend="up" />
-        </div>
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/applications')}>
-          <StatCard title="Pending Applications" value={s.pending_applications} icon={ClipboardList} iconColor="text-yellow-600" subtitle="Need staff review" />
-        </div>
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/rooms')}>
-          <StatCard title="Occupancy Rate" value={`${occupancyRate}%`} icon={Users} iconColor="text-blue-600" subtitle={`${s.occupied} of ${s.total_beds} beds`} />
-        </div>
-      </div>
-
-      {/* Live Resident Presence & Attendance */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/residents')}>
-          <StatCard
-            title="Total Active Residents"
-            value={attendanceStats.totalResidents}
-            icon={Users}
-            subtitle={`${s.occupied} assigned to occupied beds`}
-          />
-        </div>
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/attendance?tab=live')}>
-          <StatCard
-            title="Inside Hostel Now"
-            value={attendanceStats.insideHostel}
-            icon={UserCheck}
-            iconColor="text-green-600"
-            subtitle="Present on premises"
-          />
-        </div>
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/attendance?tab=live')}>
-          <StatCard
-            title="Currently Outside"
-            value={attendanceStats.outsideHostel}
-            icon={Clock}
-            iconColor="text-amber-600"
-            subtitle="Classes, work, duty & errands"
-          />
-        </div>
-      </div>
-
-      {/* Rent & Finance cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/payments')}>
-          <StatCard title={`Rent Expected (${new Date().toLocaleDateString('en-US', { month: 'short' })})`} value={formatCurrency(s.rent_due_this_month)} icon={IndianRupee} iconColor="text-orange-600" />
-        </div>
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/payments')}>
-          <StatCard title="Rent Collected" value={formatCurrency(s.rent_collected_this_month)} icon={TrendingUp} iconColor="text-green-600" subtitle={`${s.rent_due_this_month > 0 ? Math.round((s.rent_collected_this_month / s.rent_due_this_month) * 100) : 0}% collected`} />
-        </div>
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/expenses')}>
-          <StatCard title="Today's Expenses" value={formatCurrency(todaysExpenseTotal)} icon={Wallet} iconColor="text-red-600" />
-        </div>
-        <div className="cursor-pointer transition-transform hover:scale-[1.02]" onClick={() => navigate('/store/stock')}>
-          <StatCard title="Low Stock Items" value={lowStockProducts.length} icon={ShoppingCart} iconColor="text-amber-600" subtitle="Needs reordering" />
-        </div>
-      </div>
-
-      {/* Admissions possible by room type */}
-      <Card>
-        <CardHeader className="pb-3 border-b flex flex-row items-center justify-between">
-          <CardTitle className="text-base font-semibold">Immediate Admission Capacity</CardTitle>
-          <Button variant="ghost" size="sm" onClick={() => navigate('/applications')} className="text-xs text-primary">
-            View Applications <ArrowRight className="h-3 w-3 ml-1" />
+        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 scrollbar-none sm:mx-0 sm:px-0 sm:pb-0">
+          <Button size="sm" className="shrink-0" onClick={() => navigate('/accounts?tab=payments')}>
+            <CreditCard /> Collect rent
           </Button>
-        </CardHeader>
-        <CardContent className="pt-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <Button size="sm" variant="outline" className="shrink-0" onClick={() => navigate('/admissions?tab=applications')}>
+            <ClipboardList /> Admissions
+          </Button>
+          <Button size="sm" variant="outline" className="shrink-0" onClick={() => navigate('/attendance?tab=live')}>
+            <Clock /> In / Out
+          </Button>
+          <Button size="sm" variant="outline" className="shrink-0" onClick={() => navigate('/attendance/kiosk')}>
+            <Tablet /> Kiosk
+          </Button>
+        </div>
+      </div>
+
+      {/* Needs attention */}
+      <section aria-label="Needs attention">
+        {nothingNeedsAttention ? (
+          <div className="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+            <CheckCircle2 className="h-5 w-5 shrink-0" />
+            Nothing needs your attention right now.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+            {pendingApps.length > 0 && (
+              <AttentionItem
+                icon={ClipboardList}
+                tone="blue"
+                title={`${pendingApps.length} application${pendingApps.length === 1 ? '' : 's'} to review`}
+                detail={pendingApps.slice(0, 2).map(a => a.full_name).join(', ')}
+                onClick={() => navigate('/admissions?tab=applications')}
+              />
+            )}
+            {defaulters.length > 0 && (
+              <AttentionItem
+                icon={AlertTriangle}
+                tone="red"
+                title={`${formatCurrency(totalOutstanding)} outstanding`}
+                detail={`${defaulters.length} resident${defaulters.length === 1 ? '' : 's'} with dues for ${formatMonth(currentMonthIST())}`}
+                onClick={() => navigate('/accounts?tab=payments')}
+              />
+            )}
+            {lowStockProducts.length > 0 && (
+              <AttentionItem
+                icon={ShoppingCart}
+                tone="amber"
+                title={`${lowStockProducts.length} store item${lowStockProducts.length === 1 ? '' : 's'} low on stock`}
+                detail={lowStockProducts.slice(0, 3).map(p => p.name).join(', ')}
+                onClick={() => navigate('/store?tab=stock')}
+              />
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Occupancy */}
+      <Card>
+        <CardContent className="p-4 sm:p-5">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <p className="text-xs font-medium text-muted-foreground sm:text-sm">Occupancy</p>
+              <p className="text-2xl font-bold tracking-tight sm:text-3xl">
+                {occupancyRate}%
+                <span className="ml-2 text-sm font-medium text-muted-foreground">
+                  {s.occupied} of {s.total_beds} beds
+                </span>
+              </p>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => navigate('/admissions?tab=rooms')}>
+              Bed board <ArrowRight />
+            </Button>
+          </div>
+          <div
+            className="mt-3 flex h-3 w-full overflow-hidden rounded-full bg-muted"
+            role="img"
+            aria-label={bedSegments.map(seg => `${seg.count} ${seg.label.toLowerCase()}`).join(', ')}
+          >
+            {s.total_beds > 0 && bedSegments.map(seg => seg.count > 0 && (
+              <div key={seg.label} className={seg.className} style={{ width: `${(seg.count / s.total_beds) * 100}%` }} />
+            ))}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            {bedSegments.map(seg => (
+              <span key={seg.label} className="inline-flex items-center gap-1.5">
+                <span className={cn("h-2.5 w-2.5 rounded-full", seg.className)} />
+                {seg.label} <span className="font-semibold text-foreground">{seg.count}</span>
+              </span>
+            ))}
+          </div>
+          <div className="mt-4 grid grid-cols-3 gap-2">
             {s.admissions_possible.map((cat) => (
-              <div
+              <button
+                type="button"
                 key={cat.category}
-                className="text-center p-4 bg-muted/40 rounded-xl border cursor-pointer hover:border-primary/50 transition-colors"
-                onClick={() => navigate('/rooms')}
+                onClick={() => navigate('/admissions?tab=rooms')}
+                className="rounded-lg border bg-muted/40 p-2.5 text-center transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <p className="text-3xl font-extrabold text-primary">{cat.count}</p>
-                <p className="text-sm font-medium mt-1">{cat.category}</p>
-                <p className="text-xs text-muted-foreground mt-0.5">{cat.count > 0 ? 'Available right now' : 'Full capacity'}</p>
-              </div>
+                <span className="block text-lg font-bold text-primary sm:text-xl">{cat.count}</span>
+                <span className="block text-[11px] font-medium leading-tight sm:text-xs">{cat.category}</span>
+                <span className="block text-[10px] text-muted-foreground sm:text-[11px]">
+                  {cat.count > 0 ? 'beds free' : 'full'}
+                </span>
+              </button>
             ))}
           </div>
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Cash Position */}
-        <Card>
-          <CardHeader className="pb-3 border-b flex flex-row items-center justify-between">
-            <CardTitle className="text-base flex items-center gap-2">
-              <Wallet className="h-4 w-4 text-primary" /> Cash Balances on Hand
-            </CardTitle>
-            <Button variant="ghost" size="sm" onClick={() => navigate('/cash')} className="text-xs text-primary">
-              Cash Ledger <ArrowRight className="h-3 w-3 ml-1" />
-            </Button>
-          </CardHeader>
-          <CardContent className="space-y-3 pt-4">
-            {cashAccounts.map((ca) => (
-              <div key={ca.id} className="flex items-center justify-between p-3 bg-muted/40 rounded-lg border">
-                <div>
-                  <p className="font-semibold text-sm">{ca.name}</p>
-                  <p className="text-xs text-muted-foreground capitalize">{ca.kind.replace('_', ' ')}</p>
-                </div>
-                <p className="font-bold text-foreground">{formatCurrency(ca.balance || 0)}</p>
+      {/* People */}
+      <div className="grid grid-cols-3 gap-3">
+        <StatCard
+          onClick={() => navigate('/residents')}
+          title="Residents"
+          value={attendanceStats.totalResidents}
+          icon={Users}
+        />
+        <StatCard
+          onClick={() => navigate('/attendance?tab=live')}
+          title="Inside now"
+          value={attendanceStats.insideHostel}
+          icon={UserCheck}
+          iconColor="text-green-600"
+        />
+        <StatCard
+          onClick={() => navigate('/attendance?tab=live')}
+          title="Outside"
+          value={attendanceStats.outsideHostel}
+          icon={Clock}
+          iconColor="text-amber-600"
+        />
+      </div>
+
+      {/* Money */}
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+        <Card className="lg:col-span-2 lg:self-start">
+          <CardContent className="p-4 sm:p-5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-xs font-medium text-muted-foreground sm:text-sm">
+                  Rent collected · {formatMonth(currentMonthIST())}
+                </p>
+                <p className="text-2xl font-bold tracking-tight sm:text-3xl">
+                  {formatCurrency(s.rent_collected_this_month)}
+                  <span className="ml-2 text-sm font-medium text-muted-foreground">
+                    of {formatCurrency(s.rent_due_this_month)}
+                  </span>
+                </p>
               </div>
-            ))}
-            <div className="flex items-center justify-between p-3.5 bg-primary/5 rounded-xl border border-primary/20">
-              <p className="font-semibold text-sm">Total Vault & Counter Cash</p>
-              <p className="font-bold text-lg text-primary">
-                {formatCurrency(cashAccounts.reduce((s, a) => s + (a.balance || 0), 0))}
-              </p>
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-green-100 text-green-700">
+                <IndianRupee className="h-5 w-5" />
+              </span>
+            </div>
+            <div
+              className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-muted"
+              role="progressbar"
+              aria-valuenow={collectionRate}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Rent collected this month"
+            >
+              <div className="h-full rounded-full bg-green-500 transition-all" style={{ width: `${collectionRate}%` }} />
+            </div>
+            <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
+              <span>{collectionRate}% collected</span>
+              <button
+                type="button"
+                onClick={() => navigate('/accounts?tab=payments')}
+                className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+              >
+                Rent collection <ArrowRight className="h-3 w-3" />
+              </button>
             </div>
           </CardContent>
         </Card>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-1">
+          <StatCard
+            onClick={() => navigate('/accounts?tab=expenses')}
+            title="Today's expenses"
+            value={formatCurrency(todaysExpenseTotal)}
+            icon={Wallet}
+            iconColor="text-red-600"
+          />
+          {isAdmin && (
+            <StatCard
+              onClick={() => navigate('/accounts?tab=cash')}
+              title="Cash, bank & UPI"
+              value={formatCurrency(totalCash)}
+              icon={TrendingUp}
+              iconColor="text-blue-600"
+            />
+          )}
+        </div>
+      </div>
 
-        {/* Recent Pending Applications */}
-        <Card>
-          <CardHeader className="pb-3 border-b flex flex-row items-center justify-between">
-            <CardTitle className="text-base flex items-center gap-2">
-              <ClipboardList className="h-4 w-4 text-primary" /> Pending Admissions
-            </CardTitle>
-            <Button variant="ghost" size="sm" onClick={() => navigate('/applications')} className="text-xs text-primary">
-              All ({pendingApps.length}) <ArrowRight className="h-3 w-3 ml-1" />
-            </Button>
-          </CardHeader>
-          <CardContent className="pt-4">
-            {pendingApps.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-8">No pending admission applications</p>
-            ) : (
-              <div className="space-y-2.5">
-                {pendingApps.slice(0, 4).map((app) => (
-                  <div
-                    key={app.id}
-                    className="flex items-center justify-between p-3 bg-muted/40 rounded-lg border cursor-pointer hover:border-primary/50"
-                    onClick={() => navigate('/applications')}
-                  >
-                    <div>
-                      <p className="font-semibold text-sm">{app.full_name}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {app.ref_no} · {app.preferred_room_type?.name || 'Any Room'} {app.preferred_ac === 'yes' && '· ❄️ AC'}
-                      </p>
-                    </div>
-                    <Badge variant={app.status === 'submitted' ? 'warning' : 'info'}>
-                      {app.status.replace('_', ' ')}
-                    </Badge>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* Pending admissions */}
+        <SectionCard
+          title="Pending admissions"
+          icon={ClipboardList}
+          actionLabel={`All (${pendingApps.length})`}
+          onAction={() => navigate('/admissions?tab=applications')}
+        >
+          {pendingApps.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">No applications waiting for review</p>
+          ) : (
+            <div className="space-y-2">
+              {pendingApps.slice(0, LIST_LIMIT).map((app) => (
+                <button
+                  type="button"
+                  key={app.id}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg border bg-muted/40 p-3 text-left hover:border-primary/40"
+                  onClick={() => navigate('/admissions?tab=applications')}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-semibold">{app.full_name}</span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {app.ref_no}{app.preferred_ac === 'yes' ? ' · AC preferred' : ''}
+                    </span>
+                  </span>
+                  <Badge variant="warning" className="shrink-0">New</Badge>
+                </button>
+              ))}
+              {pendingApps.length > LIST_LIMIT && (
+                <p className="pt-1 text-center text-xs text-muted-foreground">+{pendingApps.length - LIST_LIMIT} more</p>
+              )}
+            </div>
+          )}
+        </SectionCard>
 
-        {/* Rent Defaulters */}
-        <Card>
-          <CardHeader className="pb-3 border-b flex flex-row items-center justify-between">
-            <CardTitle className="text-base flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-destructive" /> Outstanding Rent Balances
-            </CardTitle>
-            <Button variant="ghost" size="sm" onClick={() => navigate('/payments')} className="text-xs text-primary">
-              Payments <ArrowRight className="h-3 w-3 ml-1" />
-            </Button>
-          </CardHeader>
-          <CardContent className="pt-4">
-            {defaulters.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-8">All resident rents are up to date! 🎉</p>
-            ) : (
-              <div className="space-y-2.5">
-                {defaulters.map((d) => (
-                  <div
-                    key={d.resident_id}
-                    className="flex items-center justify-between p-3 bg-red-50/50 dark:bg-red-950/20 rounded-lg border border-red-200 dark:border-red-900 cursor-pointer"
-                    onClick={() => navigate('/payments')}
-                  >
-                    <div>
-                      <p className="font-semibold text-sm text-foreground">{d.resident_name}</p>
-                      <p className="text-xs text-muted-foreground">Room {d.room_no} · Bed {d.bed_label}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-sm font-bold text-destructive">{formatCurrency(d.balance)}</p>
-                      <p className="text-[11px] text-muted-foreground">pending</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+        {/* Rent dues */}
+        <SectionCard
+          title="Outstanding dues"
+          icon={AlertTriangle}
+          iconClass="text-destructive"
+          actionLabel="Collect"
+          onAction={() => navigate('/accounts?tab=payments')}
+        >
+          {defaulters.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">Everyone is paid up for this month</p>
+          ) : (
+            <div className="space-y-2">
+              {defaulters.slice(0, LIST_LIMIT).map((d) => (
+                <button
+                  type="button"
+                  key={d.resident_id}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50/60 p-3 text-left hover:border-red-300"
+                  onClick={() => navigate('/accounts?tab=payments')}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-semibold">{d.resident_name}</span>
+                    <span className="block text-xs text-muted-foreground">Room {d.room_no} · Bed {d.bed_label}</span>
+                  </span>
+                  <span className="shrink-0 text-sm font-bold text-destructive">{formatCurrency(d.balance)}</span>
+                </button>
+              ))}
+              {defaulters.length > LIST_LIMIT && (
+                <p className="pt-1 text-center text-xs text-muted-foreground">+{defaulters.length - LIST_LIMIT} more</p>
+              )}
+            </div>
+          )}
+        </SectionCard>
 
-        {/* Low Stock Alert */}
-        <Card>
-          <CardHeader className="pb-3 border-b flex flex-row items-center justify-between">
-            <CardTitle className="text-base flex items-center gap-2">
-              <ShoppingCart className="h-4 w-4 text-amber-600" /> Store Low Stock Items
-            </CardTitle>
-            <Button variant="ghost" size="sm" onClick={() => navigate('/store/stock')} className="text-xs text-primary">
-              Stock Manager <ArrowRight className="h-3 w-3 ml-1" />
-            </Button>
-          </CardHeader>
-          <CardContent className="pt-4">
-            {lowStockProducts.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-8">All store products are adequately stocked</p>
-            ) : (
-              <div className="space-y-2.5">
-                {lowStockProducts.map((p) => (
-                  <div
-                    key={p.id}
-                    className="flex items-center justify-between p-3 bg-muted/40 rounded-lg border cursor-pointer hover:border-primary/50"
-                    onClick={() => navigate('/store/stock')}
-                  >
-                    <div>
-                      <p className="font-semibold text-sm">{p.name}</p>
-                      <p className="text-xs text-muted-foreground">{p.category} · Threshold: {p.reorder_level} units</p>
-                    </div>
-                    <Badge variant={(p.stock_on_hand || 0) <= p.reorder_level / 2 ? 'destructive' : 'warning'}>
-                      {p.stock_on_hand} left
-                    </Badge>
-                  </div>
-                ))}
+        {/* Cash position (money balances are for admins) */}
+        {isAdmin && (
+          <SectionCard
+            title="Account balances"
+            icon={Wallet}
+            actionLabel="Cash book"
+            onAction={() => navigate('/accounts?tab=cash')}
+          >
+            <div className="space-y-2">
+              {cashAccounts.filter(ca => ca.is_active).map((ca) => (
+                <div key={ca.id} className="flex items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2.5">
+                  <p className="truncate text-sm font-medium">{ca.name}</p>
+                  <p className="shrink-0 text-sm font-bold">{formatCurrency(ca.balance || 0)}</p>
+                </div>
+              ))}
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-3">
+                <p className="text-sm font-semibold">Total</p>
+                <p className="text-lg font-bold text-primary">{formatCurrency(totalCash)}</p>
               </div>
-            )}
-          </CardContent>
-        </Card>
+            </div>
+          </SectionCard>
+        )}
+
+        {/* Low stock */}
+        <SectionCard
+          title="Store low stock"
+          icon={ShoppingCart}
+          iconClass="text-amber-600"
+          actionLabel="Stock"
+          onAction={() => navigate('/store?tab=stock')}
+        >
+          {lowStockProducts.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">All store products are well stocked</p>
+          ) : (
+            <div className="space-y-2">
+              {lowStockProducts.slice(0, LIST_LIMIT).map((p) => (
+                <button
+                  type="button"
+                  key={p.id}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg border bg-muted/40 p-3 text-left hover:border-primary/40"
+                  onClick={() => navigate('/store?tab=stock')}
+                >
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-semibold">{p.name}</span>
+                    <span className="block text-xs text-muted-foreground">Reorder at {p.reorder_level}</span>
+                  </span>
+                  <Badge variant={(p.stock_on_hand || 0) === 0 ? 'destructive' : 'warning'} className="shrink-0">
+                    {(p.stock_on_hand || 0) === 0 ? 'Out of stock' : `${p.stock_on_hand} left`}
+                  </Badge>
+                </button>
+              ))}
+              {lowStockProducts.length > LIST_LIMIT && (
+                <p className="pt-1 text-center text-xs text-muted-foreground">+{lowStockProducts.length - LIST_LIMIT} more</p>
+              )}
+            </div>
+          )}
+        </SectionCard>
       </div>
     </div>
   )

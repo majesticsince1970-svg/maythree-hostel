@@ -31,36 +31,34 @@ function convertThreeDigits(n: number): string {
   return res.trim()
 }
 
-export function numberToWordsINR(amount: number): string {
-  if (amount === 0) return 'Rupees Zero Only'
-
-  const absAmount = Math.abs(Math.round(amount))
-  let n = absAmount
-
+function convertWhole(n: number): string {
   const crore = Math.floor(n / 10000000)
   n %= 10000000
   const lakh = Math.floor(n / 100000)
   n %= 100000
   const thousand = Math.floor(n / 1000)
   n %= 1000
-  const hundreds = n
 
   const parts: string[] = []
-
-  if (crore) {
-    parts.push(convertThreeDigits(crore) + ' Crore')
-  }
-  if (lakh) {
-    parts.push(convertTwoDigits(lakh) + ' Lakh')
-  }
-  if (thousand) {
-    parts.push(convertTwoDigits(thousand) + ' Thousand')
-  }
-  if (hundreds) {
-    parts.push(convertThreeDigits(hundreds))
-  }
-
-  const words = parts.join(' ').trim()
-  return `Rupees ${words} Only`
+  // Crores can themselves run into lakhs of crores, so convert that part recursively
+  if (crore) parts.push((crore > 999 ? convertWhole(crore) : convertThreeDigits(crore)) + ' Crore')
+  if (lakh) parts.push(convertTwoDigits(lakh) + ' Lakh')
+  if (thousand) parts.push(convertTwoDigits(thousand) + ' Thousand')
+  if (n) parts.push(convertThreeDigits(n))
+  return parts.join(' ').trim()
 }
 
+export function numberToWordsINR(amount: number): string {
+  if (!Number.isFinite(amount)) return 'Rupees Zero Only'
+
+  // Work in paise so 8000.50 reads "…and Fifty Paise" instead of rounding up a rupee
+  const totalPaise = Math.round(Math.abs(amount) * 100)
+  const rupees = Math.floor(totalPaise / 100)
+  const paise = totalPaise % 100
+  if (rupees === 0 && paise === 0) return 'Rupees Zero Only'
+
+  const sign = amount < 0 ? 'Minus ' : ''
+  const rupeeWords = rupees > 0 ? convertWhole(rupees) : 'Zero'
+  const paiseWords = paise > 0 ? ` and ${convertTwoDigits(paise)} Paise` : ''
+  return `${sign}Rupees ${rupeeWords}${paiseWords} Only`
+}

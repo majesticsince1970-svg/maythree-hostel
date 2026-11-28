@@ -132,7 +132,13 @@ export function StorePOSPage() {
     }))
 
     const resident = residents.find(r => r.id === selectedResidentId)
-    const sale = recordSale(salePayload, paymentMode, selectedResidentId || null)
+    let sale
+    try {
+      sale = recordSale(salePayload, paymentMode, selectedResidentId || null)
+    } catch (err) {
+      addToast({ type: 'error', title: 'Order not placed', description: err instanceof Error ? err.message : 'Please try again.' })
+      return
+    }
 
     setCompletedReceipt({
       id: sale.id,
@@ -146,7 +152,7 @@ export function StorePOSPage() {
     addToast({
       type: 'success',
       title: 'Order Placed Successfully!',
-      description: `Billed ${formatCurrency(total)} via ${paymentMode.toUpperCase()}. Stock updated.`
+      description: `Billed ${formatCurrency(total)} (${paymentMode === 'on_account' ? 'resident account' : paymentMode === 'UPI' ? 'UPI' : 'cash'}). Stock updated.`
     })
 
     setCart([])
@@ -155,14 +161,14 @@ export function StorePOSPage() {
     setShowReceipt(true)
   }
 
-  const activeResidents = residents.filter(r => r.status === 'active')
+  const activeResidents = residents.filter(r => r.status === 'active' || r.status === 'notice')
 
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">Store Point of Sale & Orders</h1>
+          <h2 className="text-lg font-semibold">Point of sale</h2>
           <p className="text-sm text-muted-foreground">Bill hostel residents or walk-ins, track real-time inventory</p>
         </div>
         <Badge variant="outline" className="text-base px-3 py-1.5 bg-primary/5 self-start sm:self-auto">
@@ -264,7 +270,7 @@ export function StorePOSPage() {
         </div>
 
         {/* Current Order / Cart */}
-        <div className="lg:col-span-1">
+        <div className="lg:col-span-1 scroll-mt-20" id="current-order">
           <Card className="sticky top-4 shadow-sm border-2">
             <CardHeader className="pb-3 border-b">
               <CardTitle className="text-lg flex items-center justify-between">
@@ -565,6 +571,16 @@ export function StorePOSPage() {
           </div>
         )}
       </Dialog>
+
+      {cart.length > 0 && (
+        <a
+          href="#current-order"
+          className="fixed inset-x-3 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-20 flex h-12 items-center justify-between rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-lg lg:hidden no-print"
+        >
+          <span>{cart.reduce((s, i) => s + i.qty, 0)} item{cart.reduce((s, i) => s + i.qty, 0) === 1 ? '' : 's'} · {formatCurrency(total)}</span>
+          <span>View order ↓</span>
+        </a>
+      )}
     </div>
   )
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { PageHeader } from '@/components/ModuleTabs'
 import { useAuth } from '@/contexts/AuthContext'
 import { useToast } from '@/components/ui/toast'
 import { Card, CardContent } from '@/components/ui/card'
@@ -11,9 +12,9 @@ import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { EmptyState } from '@/components/ui/loading'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { formatCurrency, formatDate, formatMonth } from '@/lib/utils'
 import type { Resident, ResidentStatus } from '@/types/database'
-import { Search, Eye, EyeOff, Phone, BedDouble, User, CalendarX, KeyRound, UserMinus } from 'lucide-react'
+import { Search, Eye, EyeOff, Phone, BedDouble, User, CalendarX, KeyRound, UserMinus, Users } from 'lucide-react'
 
 type FilterTab = 'all' | 'active' | 'checked_out'
 
@@ -37,9 +38,16 @@ export function ResidentsPage() {
   const { isAdmin } = useAuth()
   const { addToast } = useToast()
   const [search, setSearch] = useState('')
-  const [selected, setSelected] = useState<Resident | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showPin, setShowPin] = useState(false)
-  const [tab, setTab] = useState<FilterTab>('all')
+  // Read the live record so a PIN reset or status change shows immediately
+  const selected = selectedId ? residents.find(r => r.id === selectedId) || null : null
+  const setSelected = (resident: Resident | null) => {
+    setShowPin(false) // never carry an unmasked PIN over to the next resident
+    setSelectedId(resident ? resident.id : null)
+  }
+  const hasLeft = (r: Resident) => r.status === 'checked_out' || r.status === 'vacated'
+  const [tab, setTab] = useState<FilterTab>('active')
 
   const tabFiltered = residents.filter((r) => {
     if (tab === 'active') return r.status === 'active' || r.status === 'notice'
@@ -52,7 +60,7 @@ export function ResidentsPage() {
     const q = search.toLowerCase()
     return (
       r.application?.full_name.toLowerCase().includes(q) ||
-      r.bed?.room?.room_no?.includes(q) ||
+      r.bed?.room?.room_no?.toLowerCase().includes(q) ||
       r.application?.phone?.includes(q)
     )
   })
@@ -69,24 +77,24 @@ export function ResidentsPage() {
     payments.filter((p) => p.resident_id === residentId).sort((a, b) => b.paid_on.localeCompare(a.paid_on))
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold">Residents</h1>
-          <p className="text-muted-foreground text-sm">
-            {activeCount} active · {checkedOutCount} checked out · {residents.length} total
-          </p>
-        </div>
-        <div className="relative w-full sm:w-64">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Search name, room, phone..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="pl-9"
-          />
-        </div>
-      </div>
+    <div className="space-y-5">
+      <PageHeader
+        title="Residents"
+        icon={Users}
+        description={`${activeCount} staying now · ${checkedOutCount} checked out`}
+        actions={
+          <div className="relative w-full sm:w-72">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              aria-label="Search residents"
+              placeholder="Search name, room, phone…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-9"
+            />
+          </div>
+        }
+      />
 
       {/* Filter Tabs */}
       <Tabs value={tab} onValueChange={(v) => setTab(v as FilterTab)}>
@@ -98,7 +106,15 @@ export function ResidentsPage() {
 
         <TabsContent value={tab}>
           {filtered.length === 0 ? (
-            <EmptyState title="No residents found" description="No residents match your search or filter." />
+            <EmptyState
+              icon={Users}
+              title={search ? 'No match' : residents.length === 0 ? 'No residents yet' : 'Nobody in this list'}
+              description={search
+                ? `Nothing matches "${search}". Check the spelling or try the room number.`
+                : residents.length === 0
+                  ? 'Residents appear here once an application is approved and a bed is allocated under Admissions.'
+                  : 'Switch tabs to see other residents.'}
+            />
           ) : (
             <>
               {/* Desktop table */}
@@ -127,12 +143,12 @@ export function ResidentsPage() {
                             <TableCell>{res.application?.phone}</TableCell>
                             <TableCell>{formatCurrency(res.monthly_rent)}</TableCell>
                             <TableCell>
-                              {res.status === 'checked_out' ? (
+                              {hasLeft(res) ? (
                                 <span className="text-muted-foreground">—</span>
                               ) : balance > 0 ? (
                                 <span className="text-destructive font-medium">{formatCurrency(balance)}</span>
                               ) : (
-                                <span className="text-green-600">Paid</span>
+                                <span className="text-green-700">Paid</span>
                               )}
                             </TableCell>
                             <TableCell>
@@ -146,7 +162,7 @@ export function ResidentsPage() {
                               </TableCell>
                             )}
                             <TableCell>
-                              <Button variant="ghost" size="icon" onClick={() => setSelected(res)}>
+                              <Button variant="ghost" size="icon" onClick={() => setSelected(res)} aria-label={`View ${res.application?.full_name || 'resident'}`}>
                                 <Eye className="h-4 w-4" />
                               </Button>
                             </TableCell>
@@ -181,7 +197,7 @@ export function ResidentsPage() {
                                 <Phone className="h-3 w-3" />{res.application?.phone}
                               </span>
                             </div>
-                            {res.status === 'checked_out' && res.check_out_date && (
+                            {hasLeft(res) && res.check_out_date && (
                               <div className="flex items-center gap-1 text-xs text-muted-foreground">
                                 <CalendarX className="h-3 w-3" />
                                 Checked out: {formatDate(res.check_out_date)}
@@ -190,7 +206,7 @@ export function ResidentsPage() {
                           </div>
                           <div className="text-right">
                             <p className="text-sm font-medium">{formatCurrency(res.monthly_rent)}</p>
-                            {res.status !== 'checked_out' && balance > 0 && (
+                            {!hasLeft(res) && balance > 0 && (
                               <p className="text-xs text-destructive">{formatCurrency(balance)} due</p>
                             )}
                           </div>
@@ -217,7 +233,7 @@ export function ResidentsPage() {
                 </Badge>
               </DialogTitle>
             </DialogHeader>
-            <div className="space-y-4 text-sm max-h-[60vh] overflow-y-auto">
+            <div className="space-y-4 text-sm">
               <div className="grid grid-cols-2 gap-x-6 gap-y-2">
                 <div><p className="text-muted-foreground">Room</p><p className="font-medium">{selected.bed?.room?.room_no || '—'}</p></div>
                 <div><p className="text-muted-foreground">Bed</p><p className="font-medium">{selected.bed?.bed_label}</p></div>
@@ -232,7 +248,7 @@ export function ResidentsPage() {
                     <div className="flex items-center gap-2 mt-0.5">
                       <p className="font-mono font-bold text-primary flex items-center gap-1.5">
                         <KeyRound className="h-3.5 w-3.5" />
-                        {showPin ? (selected.pin || '1021') : '••••'}
+                        {!selected.pin ? 'Not set' : showPin ? selected.pin : '••••'}
                         {selected.pin_active === false && (
                           <Badge variant="destructive" className="text-[9px] px-1 py-0">Deactivated</Badge>
                         )}
@@ -247,6 +263,21 @@ export function ResidentsPage() {
                         {showPin ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
                         {showPin ? 'Hide' : 'Show'}
                       </Button>
+                      {(selected.status === 'active' || selected.status === 'notice') && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-1.5 text-xs text-primary"
+                          onClick={() => {
+                            const pin = resetResidentPin(selected.id)
+                            setShowPin(true)
+                            addToast({ type: 'success', title: 'New PIN issued', description: `Give ${selected.application?.full_name || 'the resident'} her new PIN: ${pin}` })
+                          }}
+                        >
+                          New PIN
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -267,7 +298,7 @@ export function ResidentsPage() {
                     {getResidentPayments(selected.id).map((pay) => (
                       <div key={pay.id} className="flex justify-between items-center p-2 bg-muted/50 rounded">
                         <div>
-                          <p className="font-medium">{pay.period_month}</p>
+                          <p className="font-medium">{formatMonth(pay.period_month)}</p>
                           <p className="text-xs text-muted-foreground">{formatDate(pay.paid_on)} · {pay.mode} · {pay.receipt_no}</p>
                         </div>
                         <p className="font-semibold">{formatCurrency(pay.amount)}</p>
@@ -278,24 +309,32 @@ export function ResidentsPage() {
               </div>
 
               <div className="flex flex-wrap gap-2 pt-2">
-                <Button variant="outline" size="sm" className="flex-1" onClick={() => window.open(`tel:${selected.application?.phone}`)}>
-                  <Phone className="h-4 w-4 mr-1" /> Call
-                </Button>
-                <Button variant="outline" size="sm" className="flex-1" onClick={() => window.open(`https://wa.me/91${selected.application?.phone}`)}>
+                <a
+                  href={`tel:+91${selected.application?.phone}`}
+                  className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-sm font-medium hover:bg-accent"
+                >
+                  <Phone className="h-4 w-4" /> Call
+                </a>
+                <a
+                  href={`https://wa.me/91${selected.application?.phone}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-sm font-medium hover:bg-accent"
+                >
                   WhatsApp
-                </Button>
+                </a>
                 {(selected.status === 'active' || selected.status === 'notice') && (
                   <Button
                     variant="destructive"
-                    size="sm"
                     className="w-full mt-1"
                     onClick={() => {
+                      const id = selected.id
                       setSelected(null)
-                      navigate('/admissions?tab=vacate')
+                      navigate(`/admissions?tab=vacate&resident=${id}`)
                     }}
                   >
                     <UserMinus className="h-4 w-4 mr-1.5" />
-                    Proceed to Vacate & Settlement
+                    Check out & settle
                   </Button>
                 )}
               </div>

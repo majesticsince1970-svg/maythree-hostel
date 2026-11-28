@@ -14,7 +14,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { EmptyState } from '@/components/ui/loading'
 import { useToast } from '@/components/ui/toast'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { cn, formatCurrency, formatDate, formatMonth, todayIST, currentMonthIST } from '@/lib/utils'
 import { BRAND } from '@/lib/brandConfig'
 import { PrintTemplate } from '@/components/PrintTemplate'
 import { printIsolatedReceipt } from '@/lib/printUtils'
@@ -24,36 +24,29 @@ import {
   Download, Banknote, CreditCard, Landmark, ShoppingBag
 } from 'lucide-react'
 import type { Payment } from '@/types/database'
+import { exportToCsv } from '@/lib/csv'
 
 const paymentSchema = z.object({
   resident_id: z.string().min(1, 'Select a resident'),
-  period_month: z.string().min(1, 'Select month'),
-  amount: z.number().min(1, 'Rent payment amount must be greater than ₹0'),
+  period_month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Choose the month this rent is for'),
+  amount: z
+    .number({ invalid_type_error: 'Enter the amount received' })
+    .positive('Amount must be more than ₹0')
+    .max(1000000, 'Amount looks too large — check for an extra zero'),
   mode: z.enum(['cash', 'UPI', 'bank']),
-  reference: z.string().optional(),
+  reference: z.string().trim().max(60, 'Reference is too long').optional(),
+}).superRefine((data, ctx) => {
+  if (data.mode !== 'cash' && !data.reference) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['reference'],
+      message: data.mode === 'UPI' ? 'Enter the UPI transaction ID' : 'Enter the bank UTR / reference number',
+    })
+  }
 })
 
 type PaymentFormData = z.infer<typeof paymentSchema>
 
-function exportToCsv(data: Record<string, unknown>[], filename: string) {
-  if (data.length === 0) return
-  const headers = Object.keys(data[0])
-  const csvContent = [
-    headers.join(','),
-    ...data.map(row => headers.map(h => {
-      const val = String(row[h] ?? '')
-      return val.includes(',') || val.includes('"') ? `"${val.replace(/"/g, '""')}"` : val
-    }).join(','))
-  ].join('\n')
-
-  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${filename}.csv`
-  link.click()
-  URL.revokeObjectURL(url)
-}
 
 export function PaymentsPage() {
   const { payments, residents, rentDueList, sales, cashAccounts, addPayment } = useDemoData()
@@ -64,8 +57,10 @@ export function PaymentsPage() {
   const [showForm, setShowForm] = useState(false)
   const [receiptPayment, setReceiptPayment] = useState<Payment | null>(null)
   const receiptPrintRef = useRef<HTMLDivElement>(null)
+  const [overpayment, setOverpayment] = useState<{ data: PaymentFormData; balance: number } | null>(null)
+  const lastPrefillKey = useRef('')
 
-  const currentMonth = new Date().toISOString().slice(0, 7)
+  const currentMonth = currentMonthIST()
 
   const form = useForm<PaymentFormData>({
     resolver: zodResolver(paymentSchema),
@@ -82,19 +77,30 @@ export function PaymentsPage() {
   const watchResidentId = form.watch('resident_id')
   const watchPeriodMonth = form.watch('period_month')
 
-  // L11: Auto pre-fill rent payment amount with resident's balance due for the selected month
+  const balanceFor = (residentId: string, month: string): number => {
+    const res = residents.find(r => r.id === residentId)
+    if (!res) return 0
+    const monthPaid = payments
+      .filter(p => p.resident_id === residentId && p.period_month === month)
+      .reduce((sum, p) => sum + p.amount, 0)
+    return Math.max(0, res.monthly_rent - monthPaid)
+  }
+
+  // Pre-fill the amount with the balance due, but only when the resident or month is changed —
+  // never while staff are typing a part payment (background data refreshes used to overwrite it).
   useEffect(() => {
-    if (watchResidentId && watchPeriodMonth) {
-      const res = residents.find(r => r.id === watchResidentId)
-      if (res) {
-        const monthPaid = payments
-          .filter(p => p.resident_id === watchResidentId && p.period_month === watchPeriodMonth)
-          .reduce((sum, p) => sum + p.amount, 0)
-        const balanceDue = Math.max(0, res.monthly_rent - monthPaid)
-        form.setValue('amount', balanceDue)
-      }
-    }
-  }, [watchResidentId, watchPeriodMonth, residents, payments, form])
+    const key = `${watchResidentId}|${watchPeriodMonth}`
+    if (!watchResidentId || !watchPeriodMonth || key === lastPrefillKey.current) return
+    lastPrefillKey.current = key
+    form.setValue('amount', balanceFor(watchResidentId, watchPeriodMonth))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchResidentId, watchPeriodMonth])
+
+  const openPaymentForm = (residentId = '') => {
+    lastPrefillKey.current = ''
+    form.reset({ resident_id: residentId, period_month: currentMonthIST(), amount: 0, mode: 'cash', reference: '' })
+    setShowForm(true)
+  }
 
   // Total metrics
   const bankTotal = useMemo(() =>
@@ -158,33 +164,43 @@ export function PaymentsPage() {
     return list.sort((a, b) => b.sale_date.localeCompare(a.sale_date))
   }, [sales, search])
 
-  const handleRecord = (data: PaymentFormData) => {
-    // L12: Block ₹0 payments and show message
-    if (!data.amount || data.amount <= 0) {
+  const savePayment = (data: PaymentFormData) => {
+    try {
+      const payment = addPayment({
+        resident_id: data.resident_id,
+        period_month: data.period_month,
+        amount: data.amount,
+        paid_on: todayIST(),
+        mode: data.mode,
+        reference: data.reference || null,
+        received_by: profile?.name || 'Staff',
+      })
+      addToast({
+        type: 'success',
+        title: 'Payment recorded',
+        description: `Receipt ${payment.receipt_no} for ${formatCurrency(payment.amount)}.`
+      })
+      setOverpayment(null)
+      setShowForm(false)
+      // Show the receipt straight away so it can be printed or shown to the resident
+      setReceiptPayment(payment)
+    } catch (err) {
       addToast({
         type: 'error',
-        title: 'Payment Blocked',
-        description: 'Rent payment amount must be greater than ₹0.'
+        title: 'Payment not recorded',
+        description: err instanceof Error ? err.message : 'Please try again.'
       })
+    }
+  }
+
+  const handleRecord = (data: PaymentFormData) => {
+    const balance = balanceFor(data.resident_id, data.period_month)
+    // Paying more than is due is usually an extra zero; ask before issuing an irreversible receipt
+    if (data.amount > balance) {
+      setOverpayment({ data, balance })
       return
     }
-
-    const payment = addPayment({
-      resident_id: data.resident_id,
-      period_month: data.period_month,
-      amount: data.amount,
-      paid_on: new Date().toISOString().split('T')[0],
-      mode: data.mode,
-      reference: data.reference || null,
-      received_by: profile?.name || 'Staff',
-    })
-    addToast({
-      type: 'success',
-      title: 'Payment recorded',
-      description: `Receipt ${payment.receipt_no} generated for ${formatCurrency(payment.amount)}.`
-    })
-    form.reset()
-    setShowForm(false)
+    savePayment(data)
   }
 
   const handleExport = () => {
@@ -201,7 +217,7 @@ export function PaymentsPage() {
         'Amount (INR)': s.total,
         'Items Count': s.items?.length || 0,
       }))
-      exportToCsv(data, `store_cash_sales_${new Date().toISOString().split('T')[0]}`)
+      exportToCsv(data, `store_cash_sales_${todayIST()}`)
       addToast({ type: 'success', title: 'Export complete', description: 'Exported store cash sales to CSV.' })
       return
     }
@@ -221,7 +237,7 @@ export function PaymentsPage() {
         'Paid': d.paid,
         'Pending Balance': d.balance,
       }))
-      exportToCsv(data, `rent_defaulters_${new Date().toISOString().split('T')[0]}`)
+      exportToCsv(data, `rent_defaulters_${todayIST()}`)
       addToast({ type: 'success', title: 'Export complete', description: 'Exported rent defaulters list to CSV.' })
       return
     }
@@ -247,7 +263,7 @@ export function PaymentsPage() {
       }
     })
 
-    exportToCsv(data, `payments_${tab}_${new Date().toISOString().split('T')[0]}`)
+    exportToCsv(data, `payments_${tab}_${todayIST()}`)
     addToast({ type: 'success', title: 'Export complete', description: `Exported ${activePayments.length} payment record(s) to CSV.` })
   }
 
@@ -279,11 +295,11 @@ export function PaymentsPage() {
                   <TableCell className="font-mono font-bold text-xs">{pay.receipt_no}</TableCell>
                   <TableCell className="font-semibold text-foreground">{res?.application?.full_name || '—'}</TableCell>
                   <TableCell className="text-xs">Room {res?.bed?.room?.room_no || '—'} ({res?.bed?.bed_label || '—'})</TableCell>
-                  <TableCell className="text-xs">{pay.period_month}</TableCell>
+                  <TableCell className="whitespace-nowrap text-xs">{formatMonth(pay.period_month)}</TableCell>
                   <TableCell className="font-bold text-foreground">{formatCurrency(pay.amount)}</TableCell>
                   <TableCell>
                     <Badge variant={pay.mode === 'cash' ? 'success' : pay.mode === 'UPI' ? 'info' : 'default'}>
-                      {pay.mode === 'UPI' ? '📱 UPI' : pay.mode === 'bank' ? '🏦 Bank' : '💵 Cash'}
+                      {pay.mode === 'UPI' ? 'UPI' : pay.mode === 'bank' ? 'Bank' : 'Cash'}
                     </Badge>
                   </TableCell>
                   <TableCell className="text-muted-foreground text-xs font-mono">{pay.reference || '—'}</TableCell>
@@ -292,9 +308,9 @@ export function PaymentsPage() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="h-7 w-7 text-primary hover:bg-primary/10"
+                      className="text-primary hover:bg-primary/10"
                       onClick={() => setReceiptPayment(pay)}
-                      title="View & Print Official Receipt"
+                      aria-label={`View receipt ${pay.receipt_no}`}
                     >
                       <Printer className="h-4 w-4" />
                     </Button>
@@ -308,99 +324,82 @@ export function PaymentsPage() {
     )
   }
 
+  const ledgerCards = [
+    { key: 'bank', label: 'Bank transfer', amount: bankTotal, note: `Rent for ${formatMonth(currentMonth)}`, icon: Landmark, tone: 'bg-blue-100 text-blue-700', ring: 'ring-blue-500' },
+    { key: 'upi', label: 'UPI', amount: upiTotal, note: `Rent for ${formatMonth(currentMonth)}`, icon: CreditCard, tone: 'bg-purple-100 text-purple-700', ring: 'ring-purple-500' },
+    { key: 'cash_rent', label: 'Rent cash', amount: rentCashTotal, note: `In hand: ${formatCurrency(rentAccountBalance)}`, icon: Banknote, tone: 'bg-green-100 text-green-700', ring: 'ring-green-500' },
+    { key: 'cash_store', label: 'Store cash', amount: storeSalesCashTotal, note: `In till: ${formatCurrency(storeAccountBalance)}`, icon: ShoppingBag, tone: 'bg-amber-100 text-amber-700', ring: 'ring-amber-500' },
+  ]
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Payments & Ledgers</h1>
-          <p className="text-muted-foreground text-sm">
-            Distinct tracking for Bank, UPI, Rent Cash, and Store Cash collections
+          <h2 className="text-lg font-semibold">Rent collection</h2>
+          <p className="text-sm text-muted-foreground">
+            {formatCurrency(grandTotal)} received towards {formatMonth(currentMonth)} rent
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:flex">
           <Button variant="outline" onClick={handleExport}>
-            <Download className="h-4 w-4 mr-2" /> Export CSV / Excel
+            <Download /> Export CSV
           </Button>
-          <Button onClick={() => setShowForm(true)}>
-            <Plus className="h-4 w-4 mr-2" /> Record Rent Payment
+          <Button onClick={() => openPaymentForm()}>
+            <Plus /> Record payment
           </Button>
         </div>
       </div>
 
-      {/* Mode-wise ledger balance cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className={`cursor-pointer transition-all ${tab === 'bank' ? 'ring-2 ring-blue-500 bg-blue-50/20' : 'hover:shadow-md'}`} onClick={() => setTab('bank')}>
-          <CardContent className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-blue-100 dark:bg-blue-950"><Landmark className="h-5 w-5 text-blue-600 dark:text-blue-400" /></div>
-              <div>
-                <p className="text-xs font-medium text-muted-foreground uppercase">Bank NEFT/IMPS</p>
-                <p className="text-xl font-bold text-foreground mt-0.5">{formatCurrency(bankTotal)}</p>
-                <p className="text-[11px] text-muted-foreground">{new Date().toLocaleDateString('en-US', { month: 'short' })} Collection</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className={`cursor-pointer transition-all ${tab === 'upi' ? 'ring-2 ring-purple-500 bg-purple-50/20' : 'hover:shadow-md'}`} onClick={() => setTab('upi')}>
-          <CardContent className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-purple-100 dark:bg-purple-950"><CreditCard className="h-5 w-5 text-purple-600 dark:text-purple-400" /></div>
-              <div>
-                <p className="text-xs font-medium text-muted-foreground uppercase">UPI / QR Code</p>
-                <p className="text-xl font-bold text-foreground mt-0.5">{formatCurrency(upiTotal)}</p>
-                <p className="text-[11px] text-muted-foreground">{new Date().toLocaleDateString('en-US', { month: 'short' })} Collection</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className={`cursor-pointer transition-all ${tab === 'cash_rent' ? 'ring-2 ring-green-500 bg-green-50/20' : 'hover:shadow-md'}`} onClick={() => setTab('cash_rent')}>
-          <CardContent className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-green-100 dark:bg-green-950"><Banknote className="h-5 w-5 text-green-600 dark:text-green-400" /></div>
-              <div>
-                <p className="text-xs font-medium text-muted-foreground uppercase">Cash (Rent Box)</p>
-                <p className="text-xl font-bold text-foreground mt-0.5">{formatCurrency(rentCashTotal)}</p>
-                <p className="text-[11px] text-muted-foreground">In Vault: {formatCurrency(rentAccountBalance)}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className={`cursor-pointer transition-all ${tab === 'cash_store' ? 'ring-2 ring-amber-500 bg-amber-50/20' : 'hover:shadow-md'}`} onClick={() => setTab('cash_store')}>
-          <CardContent className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-amber-100 dark:bg-amber-950"><ShoppingBag className="h-5 w-5 text-amber-600 dark:text-amber-400" /></div>
-              <div>
-                <p className="text-xs font-medium text-muted-foreground uppercase">Cash (Store Counter)</p>
-                <p className="text-xl font-bold text-foreground mt-0.5">{formatCurrency(storeSalesCashTotal)}</p>
-                <p className="text-[11px] text-muted-foreground">Till: {formatCurrency(storeAccountBalance)}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+      {/* Mode-wise totals; tap one to see its ledger */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {ledgerCards.map((card) => {
+          const Icon = card.icon
+          return (
+            <button
+              key={card.key}
+              type="button"
+              onClick={() => setTab(tab === card.key ? 'all' : card.key)}
+              aria-pressed={tab === card.key}
+              className={cn(
+                "min-w-0 rounded-xl border bg-card p-3 text-left shadow-sm transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-4",
+                tab === card.key && `ring-2 ${card.ring}`
+              )}
+            >
+              <span className="flex items-center gap-2">
+                <span className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-lg", card.tone)}>
+                  <Icon className="h-4 w-4" />
+                </span>
+                <span className="truncate text-xs font-medium text-muted-foreground">{card.label}</span>
+              </span>
+              <span className="mt-2 block truncate text-lg font-bold sm:text-xl">{formatCurrency(card.amount)}</span>
+              <span className="block truncate text-[11px] text-muted-foreground">{card.note}</span>
+            </button>
+          )
+        })}
       </div>
 
       <Tabs value={tab} onValueChange={setTab}>
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <TabsList className="flex flex-wrap h-auto p-1">
-            <TabsTrigger value="all">All Payments ({payments.length})</TabsTrigger>
-            <TabsTrigger value="bank">🏦 Bank Ledger</TabsTrigger>
-            <TabsTrigger value="upi">📱 UPI Ledger</TabsTrigger>
-            <TabsTrigger value="cash_rent">💵 Cash (Rent)</TabsTrigger>
-            <TabsTrigger value="cash_store">🛒 Cash (Store)</TabsTrigger>
-            <TabsTrigger value="defaulters">⚠️ Defaulters ({defaulters.length})</TabsTrigger>
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+          <TabsList>
+            <TabsTrigger value="all">All ({payments.length})</TabsTrigger>
+            <TabsTrigger value="defaulters">Dues ({defaulters.length})</TabsTrigger>
+            <TabsTrigger value="bank">Bank</TabsTrigger>
+            <TabsTrigger value="upi">UPI</TabsTrigger>
+            <TabsTrigger value="cash_rent">Rent cash</TabsTrigger>
+            <TabsTrigger value="cash_store">Store cash</TabsTrigger>
           </TabsList>
-          <div className="relative w-full sm:w-64">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search receipt, resident, room..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="pl-9"
-            />
-          </div>
+          {tab !== 'defaulters' && (
+            <div className="relative w-full lg:w-72">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                aria-label="Search payments"
+                placeholder="Search receipt, resident, room…"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="pl-9"
+              />
+            </div>
+          )}
         </div>
 
         <TabsContent value="all" className="mt-4">{renderPaymentTable(activePayments)}</TabsContent>
@@ -430,7 +429,7 @@ export function PaymentsPage() {
                     <TableRow key={s.id}>
                       <TableCell className="font-mono text-xs">{s.id}</TableCell>
                       <TableCell>{formatDate(s.sale_date)}</TableCell>
-                      <TableCell><Badge variant="success">💵 Cash</Badge></TableCell>
+                      <TableCell><Badge variant="success">Cash</Badge></TableCell>
                       <TableCell>{s.sold_by}</TableCell>
                       <TableCell>{s.items?.length || 0} product line(s)</TableCell>
                       <TableCell className="text-right font-bold text-foreground">{formatCurrency(s.total)}</TableCell>
@@ -442,36 +441,64 @@ export function PaymentsPage() {
           )}
         </TabsContent>
 
-        {/* Defaulters list */}
+        {/* Residents with money outstanding */}
         <TabsContent value="defaulters" className="mt-4">
           <div className="grid gap-3">
             {defaulters.length === 0 ? (
-              <Card><CardContent className="p-8 text-center text-muted-foreground">All rents are cleared! 🎉</CardContent></Card>
+              <EmptyState title="No dues" description={`Everyone is paid up for ${formatMonth(currentMonth)}.`} />
             ) : (
-              defaulters.map((d) => (
-                <Card key={d.resident_id} className="border-red-200 dark:border-red-950">
-                  <CardContent className="p-4 flex items-center justify-between">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <p className="font-bold text-foreground">{d.resident_name}</p>
-                        <Badge variant="destructive">{formatCurrency(d.balance)} overdue</Badge>
+              defaulters.map((d) => {
+                const storeDues = d.store_dues || 0
+                const rentBalance = Math.max(0, d.balance - storeDues)
+                return (
+                  <Card key={d.resident_id} className="border-red-200">
+                    <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+                      <div className="min-w-0 space-y-1">
+                        <p className="truncate font-semibold">{d.resident_name}</p>
+                        <p className="text-sm text-muted-foreground">Room {d.room_no} · Bed {d.bed_label}</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {rentBalance > 0 && (
+                            <Badge variant="destructive">Rent {formatCurrency(rentBalance)}</Badge>
+                          )}
+                          {storeDues > 0 && (
+                            <Badge variant="warning">Store account {formatCurrency(storeDues)}</Badge>
+                          )}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {formatMonth(d.period_month)}: rent {formatCurrency(d.rent_due)}, paid {formatCurrency(d.paid)}
+                        </p>
                       </div>
-                      <p className="text-sm text-muted-foreground">
-                        Room {d.room_no} · Bed {d.bed_label} · Month: {d.period_month} · Monthly Rent: {formatCurrency(d.rent_due)} · Paid: {formatCurrency(d.paid)}
-                        {d.store_dues && d.store_dues > 0 ? ` · Unpaid Store Billed: ${formatCurrency(d.store_dues)}` : ''}
-                      </p>
-                    </div>
-                    <div className="flex gap-2">
-                      <Button variant="outline" size="icon" onClick={() => window.open(`tel:${d.phone}`)} title="Call resident">
-                        <Phone className="h-4 w-4" />
-                      </Button>
-                      <Button variant="outline" size="icon" onClick={() => window.open(`https://wa.me/91${d.phone}`)} title="WhatsApp reminder">
-                        <MessageCircle className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))
+                      <div className="flex shrink-0 gap-2">
+                        {rentBalance > 0 && (
+                          <Button className="flex-1 sm:flex-none" onClick={() => openPaymentForm(d.resident_id)}>
+                            <IndianRupee /> Collect
+                          </Button>
+                        )}
+                        {d.phone && (
+                          <>
+                            <a
+                              href={`tel:+91${d.phone}`}
+                              aria-label={`Call ${d.resident_name}`}
+                              className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-input bg-background hover:bg-accent"
+                            >
+                              <Phone className="h-4 w-4" />
+                            </a>
+                            <a
+                              href={`https://wa.me/91${d.phone}?text=${encodeURIComponent(`Dear ${d.resident_name}, this is a reminder from ${BRAND.name}: ${formatCurrency(d.balance)} is pending for ${formatMonth(d.period_month)}. Kindly pay at the office. Thank you.`)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`Send WhatsApp reminder to ${d.resident_name}`}
+                              className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-input bg-background text-green-700 hover:bg-accent"
+                            >
+                              <MessageCircle className="h-4 w-4" />
+                            </a>
+                          </>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                )
+              })
             )}
           </div>
         </TabsContent>
@@ -480,97 +507,140 @@ export function PaymentsPage() {
       {/* Record Payment Dialog */}
       <Dialog open={showForm} onClose={() => setShowForm(false)}>
         <DialogHeader>
-          <DialogTitle>Record Rent Payment</DialogTitle>
+          <DialogTitle>Record rent payment</DialogTitle>
         </DialogHeader>
-        <form onSubmit={form.handleSubmit(handleRecord)} className="space-y-4">
+        <form onSubmit={form.handleSubmit(handleRecord)} className="space-y-4" noValidate>
           <div>
-            <Label>Resident *</Label>
+            <Label htmlFor="pay-resident">Resident</Label>
             <select
+              id="pay-resident"
               {...form.register('resident_id')}
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm mt-1"
+              aria-invalid={!!form.formState.errors.resident_id}
+              className="mt-1 flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
             >
-              <option value="">Select resident...</option>
-              {residents.filter(r => r.status === 'active').map(r => (
-                <option key={r.id} value={r.id}>
-                  {r.application?.full_name} — Room {r.bed?.room?.room_no} — {formatCurrency(r.monthly_rent)}/mo
-                </option>
-              ))}
+              <option value="">Select resident…</option>
+              {residents
+                .filter(r => r.status === 'active' || r.status === 'notice')
+                .sort((a, b) => (a.application?.full_name || '').localeCompare(b.application?.full_name || ''))
+                .map(r => (
+                  <option key={r.id} value={r.id}>
+                    {r.application?.full_name} — Room {r.bed?.room?.room_no || '—'}
+                  </option>
+                ))}
             </select>
+            {form.formState.errors.resident_id && (
+              <p className="mt-1 text-xs text-destructive" role="alert">{form.formState.errors.resident_id.message}</p>
+            )}
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label>Month *</Label>
-              <Input type="month" {...form.register('period_month')} className="mt-1" />
+              <Label htmlFor="pay-month">Rent for month</Label>
+              <Input id="pay-month" type="month" {...form.register('period_month')} className="mt-1 h-11" />
+              {form.formState.errors.period_month && (
+                <p className="mt-1 text-xs text-destructive" role="alert">{form.formState.errors.period_month.message}</p>
+              )}
             </div>
             <div>
-              <Label>Amount (₹) *</Label>
+              <Label htmlFor="pay-amount">Amount (₹)</Label>
               <Input
+                id="pay-amount"
                 type="number"
+                inputMode="decimal"
+                min={1}
+                step="any"
                 {...form.register('amount', { valueAsNumber: true })}
-                className="mt-1"
+                className="mt-1 h-11"
                 placeholder="e.g. 8000"
               />
               {form.formState.errors.amount && (
-                <p className="text-xs text-destructive mt-1">{form.formState.errors.amount.message}</p>
+                <p className="mt-1 text-xs text-destructive" role="alert">{form.formState.errors.amount.message}</p>
               )}
             </div>
           </div>
+          {watchResidentId && watchPeriodMonth && (
+            <p className="-mt-2 text-xs text-muted-foreground">
+              Balance due for this month: <span className="font-semibold text-foreground">{formatCurrency(balanceFor(watchResidentId, watchPeriodMonth))}</span>
+            </p>
+          )}
 
           <div>
-            <Label>Payment Mode *</Label>
-            <div className="grid grid-cols-3 gap-2 mt-1">
-              <Button
-                type="button"
-                variant={watchMode === 'bank' ? 'default' : 'outline'}
-                className="w-full text-xs"
-                onClick={() => form.setValue('mode', 'bank')}
-              >
-                <Landmark className="h-3.5 w-3.5 mr-1" /> Bank
-              </Button>
-              <Button
-                type="button"
-                variant={watchMode === 'UPI' ? 'default' : 'outline'}
-                className="w-full text-xs"
-                onClick={() => form.setValue('mode', 'UPI')}
-              >
-                <CreditCard className="h-3.5 w-3.5 mr-1" /> UPI
-              </Button>
-              <Button
-                type="button"
-                variant={watchMode === 'cash' ? 'default' : 'outline'}
-                className="w-full text-xs"
-                onClick={() => form.setValue('mode', 'cash')}
-              >
-                <Banknote className="h-3.5 w-3.5 mr-1" /> Cash
-              </Button>
+            <Label>Paid by</Label>
+            <div className="mt-1 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Payment mode">
+              {([
+                { value: 'cash', label: 'Cash', icon: Banknote },
+                { value: 'UPI', label: 'UPI', icon: CreditCard },
+                { value: 'bank', label: 'Bank', icon: Landmark },
+              ] as const).map((option) => (
+                <Button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={watchMode === option.value}
+                  variant={watchMode === option.value ? 'default' : 'outline'}
+                  className="h-11 w-full"
+                  onClick={() => form.setValue('mode', option.value, { shouldValidate: form.formState.isSubmitted })}
+                >
+                  <option.icon /> {option.label}
+                </Button>
+              ))}
             </div>
           </div>
 
           <div>
-            <Label>
-              {watchMode === 'bank' ? 'Bank UTR / NEFT Reference *' : watchMode === 'UPI' ? 'UPI Transaction ID / Ref *' : 'Receipt / Cash Note'}
+            <Label htmlFor="pay-reference">
+              {watchMode === 'bank' ? 'Bank UTR / reference number' : watchMode === 'UPI' ? 'UPI transaction ID' : 'Note (optional)'}
             </Label>
             <Input
+              id="pay-reference"
               {...form.register('reference')}
-              placeholder={watchMode === 'bank' ? 'e.g. UTR123456789' : watchMode === 'UPI' ? 'e.g. UPI/12345678' : 'Optional notes'}
-              className="mt-1"
+              placeholder={watchMode === 'bank' ? 'e.g. UTR123456789' : watchMode === 'UPI' ? 'e.g. 412345678901' : 'Optional'}
+              className="mt-1 h-11"
             />
+            {form.formState.errors.reference && (
+              <p className="mt-1 text-xs text-destructive" role="alert">{form.formState.errors.reference.message}</p>
+            )}
           </div>
 
           <DialogFooter>
             <Button variant="outline" type="button" onClick={() => setShowForm(false)}>Cancel</Button>
-            <Button type="submit">Issue Official Receipt</Button>
+            <Button type="submit">Save & show receipt</Button>
           </DialogFooter>
         </form>
       </Dialog>
 
+      {/* Confirm before taking more than is due */}
+      <Dialog open={!!overpayment} onClose={() => setOverpayment(null)}>
+        {overpayment && (
+          <>
+            <DialogHeader>
+              <DialogTitle>Amount is more than the balance due</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              You entered <span className="font-semibold text-foreground">{formatCurrency(overpayment.data.amount)}</span>, but only{' '}
+              <span className="font-semibold text-foreground">{formatCurrency(overpayment.balance)}</span> is due for{' '}
+              {formatMonth(overpayment.data.period_month)}. A receipt cannot be cancelled once issued.
+            </p>
+            <DialogFooter>
+              <Button variant="outline" type="button" onClick={() => setOverpayment(null)}>Go back and fix</Button>
+              <Button type="button" onClick={() => savePayment(overpayment.data)}>
+                Record {formatCurrency(overpayment.data.amount)} anyway
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </Dialog>
+
       {/* Official Rent Receipt Dialog (A4 Printable) */}
-      <Dialog open={!!receiptPayment} onClose={() => setReceiptPayment(null)}>
+      <Dialog open={!!receiptPayment} onClose={() => setReceiptPayment(null)} size="lg">
         {receiptPayment && (() => {
           const res = residents.find(r => r.id === receiptPayment.resident_id)
           const monthlyRent = res?.monthly_rent || 0
+          // Balance as it stood right after this receipt (newest payments are first in the list),
+          // so a reprint of a part-payment receipt never claims the month was paid in full.
+          const receiptIndex = payments.findIndex(p => p.id === receiptPayment.id)
           const paidForMonth = payments
+            .slice(receiptIndex === -1 ? 0 : receiptIndex)
             .filter(p => p.resident_id === receiptPayment.resident_id && p.period_month === receiptPayment.period_month)
             .reduce((s, p) => s + p.amount, 0)
           const remainingBal = Math.max(0, monthlyRent - paidForMonth)
@@ -578,7 +648,7 @@ export function PaymentsPage() {
 
           return (
             <div className="space-y-4">
-              <div className="flex items-center justify-between no-print border-b pb-2">
+              <div className="flex items-center justify-between gap-2 no-print border-b pb-2 pr-10">
                 <div>
                   <h3 className="font-bold text-sm text-primary">Rent Payment Voucher</h3>
                   <p className="text-[11px] text-muted-foreground">{receiptPayment.receipt_no}</p>
@@ -597,9 +667,6 @@ export function PaymentsPage() {
                   >
                     <Printer className="h-3.5 w-3.5 mr-1.5" /> Print A4 Receipt
                   </Button>
-                  <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setReceiptPayment(null)}>
-                    Close
-                  </Button>
                 </div>
               </div>
 
@@ -614,7 +681,7 @@ export function PaymentsPage() {
                     phone: res?.application?.phone || '—',
                     roomBed: `Room ${res?.bed?.room?.room_no || '—'} · Bed ${res?.bed?.bed_label || 'A'}`,
                     admissionDate: res?.check_in_date ? formatDate(res.check_in_date) : undefined,
-                    duration: `Month: ${receiptPayment.period_month}`,
+                    duration: `Rent for ${formatMonth(receiptPayment.period_month)}`,
                   }}
                   signatoryName={profile?.name || 'Authorised Staff'}
                   declarationText={
@@ -642,7 +709,7 @@ export function PaymentsPage() {
                             Room {res?.bed?.room?.room_no} (Bed {res?.bed?.bed_label})
                           </span>
                         </td>
-                        <td className="p-2.5 font-mono text-neutral-700">{receiptPayment.period_month}</td>
+                        <td className="p-2.5 text-neutral-700">{formatMonth(receiptPayment.period_month)}</td>
                         <td className="p-2.5 text-right font-mono font-bold text-neutral-900">
                           {formatCurrency(receiptPayment.amount)}
                         </td>

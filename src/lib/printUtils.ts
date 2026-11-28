@@ -114,6 +114,9 @@ export function printIsolatedReceipt(contentHtml: string, documentTitle = 'Offic
       border-top: 1px dashed #9ca3af;
     }
     .no-print { display: none !important; }
+    /* The app's own print stylesheet is loaded too; undo the parts meant for the main window */
+    html, body { width: auto !important; min-width: 0 !important; max-width: none !important; }
+    .printable-document { max-width: 100% !important; }
   </style>
 </head>
 <body>
@@ -128,20 +131,42 @@ export function printIsolatedReceipt(contentHtml: string, documentTitle = 'Offic
   frameDoc.write(printDocumentHtml)
   frameDoc.close()
 
-  // Wait for images/styles to be ready before calling print
-  setTimeout(() => {
+  // The receipt markup is styled with the app's own CSS classes, so the print frame needs the
+  // same stylesheets. They go BEFORE the print rules above so those still win.
+  const firstStyle = frameDoc.head.querySelector('style')
+  const pendingSheets: Promise<void>[] = []
+  document.querySelectorAll('link[rel="stylesheet"], style').forEach((node) => {
+    const clone = frameDoc.importNode(node, true) as HTMLLinkElement | HTMLStyleElement
+    if (clone instanceof (iframe.contentWindow as Window & typeof globalThis).HTMLLinkElement) {
+      pendingSheets.push(new Promise<void>((resolve) => {
+        clone.addEventListener('load', () => resolve())
+        clone.addEventListener('error', () => resolve())
+      }))
+    }
+    frameDoc.head.insertBefore(clone, firstStyle)
+  })
+
+  let printed = false
+  const cleanup = () => { iframe.remove() }
+  const runPrint = () => {
+    if (printed) return
+    printed = true
     try {
-      iframe.contentWindow?.focus()
-      iframe.contentWindow?.print()
+      const frameWindow = iframe.contentWindow
+      if (!frameWindow) throw new Error('Print frame is gone')
+      // Remove the frame only after the print dialog is finished; mobile browsers return early
+      frameWindow.addEventListener('afterprint', () => setTimeout(cleanup, 500))
+      setTimeout(cleanup, 5 * 60 * 1000)
+      frameWindow.focus()
+      frameWindow.print()
     } catch (e) {
       console.warn('Iframe print error:', e)
+      cleanup()
       window.print()
-    } finally {
-      // Remove iframe after print dialog closes
-      setTimeout(() => {
-        iframe.remove()
-      }, 2000)
     }
-  }, 350)
-}
+  }
 
+  // Print once styles are in, or after 1.5s at the latest
+  Promise.all(pendingSheets).then(() => setTimeout(runPrint, 150))
+  setTimeout(runPrint, 1500)
+}

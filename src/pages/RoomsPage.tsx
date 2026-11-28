@@ -1,13 +1,11 @@
 import { useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useDemoData } from '@/contexts/DemoDataContext'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn, formatCurrency, formatDate } from '@/lib/utils'
-import { useToast } from '@/components/ui/toast'
 import type { Bed } from '@/types/database'
 import { BedDouble, Layers, Snowflake, Phone, MessageCircle, User, Briefcase, LogOut, CalendarCheck, Building2 } from 'lucide-react'
 
@@ -25,13 +23,14 @@ const statusDots: Record<string, string> = {
   maintenance: 'bg-gray-500',
 }
 
+/** AC rooms are charged a flat rate per head (same figure the allocation screen uses). */
+const AC_RENT_PER_HEAD = 13000
+
 export function RoomsPage() {
-  const { rooms, beds, flats, roomTypes, residents, acRooms, checkOutResident } = useDemoData()
-  const { addToast } = useToast()
+  const { rooms, beds, flats, roomTypes, residents, acRooms } = useDemoData()
+  const [, setSearchParams] = useSearchParams()
   const [selectedBed, setSelectedBed] = useState<Bed | null>(null)
   const [filter, setFilter] = useState<string>('all')
-  const [showCheckOut, setShowCheckOut] = useState(false)
-  const [checkOutDate, setCheckOutDate] = useState(new Date().toISOString().split('T')[0])
 
   // Group rooms by section
   const floor2Rooms = rooms.filter(r => r.floor === 2 && !r.flat_id).sort((a, b) => a.room_no.localeCompare(b.room_no))
@@ -53,22 +52,22 @@ export function RoomsPage() {
   const occupied = beds.filter(b => b.status === 'occupied').length
   const reserved = beds.filter(b => b.status === 'reserved').length
 
-  const bedResident = selectedBed ? residents.find(r => r.bed_id === selectedBed.id && r.status === 'active') : null
+  const bedResident = selectedBed ? residents.find(r => r.bed_id === selectedBed.id && (r.status === 'active' || r.status === 'notice')) : null
   const bedRoom = selectedBed ? rooms.find(r => r.id === selectedBed.room_id) : null
   const bedRoomType = bedRoom ? roomTypes.find(rt => rt.id === bedRoom.room_type_id) : null
-  const bedIsAC = bedRoom ? (acRooms.has(bedRoom.id) || ['217', '218', '219'].includes(bedRoom.room_no)) : false
+  const bedIsAC = bedRoom ? (acRooms.has(bedRoom.id) || acRooms.has(`room-${bedRoom.room_no}`)) : false
 
   // Derive rent labels from roomTypes
   const twinRoomType = roomTypes.find(rt => rt.id === 'rt-1')
   const singleRoomType = roomTypes.find(rt => rt.id === 'rt-2')
   const fourSharingRoomType = roomTypes.find(rt => rt.id === 'rt-3')
 
-  const handleCheckOut = () => {
+  // Checking out always goes through the settlement screen, so the advance, dues,
+  // cash book entry and receipt are never skipped.
+  const startCheckout = () => {
     if (!bedResident) return
-    checkOutResident(bedResident.id, checkOutDate)
-    addToast({ type: 'success', title: 'Check-out recorded', description: `${bedResident.application?.full_name} checked out. Bed is now available.` })
-    setShowCheckOut(false)
     setSelectedBed(null)
+    setSearchParams({ tab: 'vacate', resident: bedResident.id })
   }
 
   const renderBedGrid = (roomsList: typeof rooms) => {
@@ -86,7 +85,7 @@ export function RoomsPage() {
     return (
       <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-7 lg:grid-cols-10 gap-2">
         {visibleRooms.map((room) => {
-          const roomIsAC = acRooms.has(room.id) || ['217', '218', '219'].includes(room.room_no)
+          const roomIsAC = acRooms.has(room.id) || acRooms.has(`room-${room.room_no}`)
           return (
             <div key={room.id} className="space-y-1">
               <p className="text-xs font-semibold text-center text-muted-foreground flex items-center justify-center gap-0.5">
@@ -99,9 +98,10 @@ export function RoomsPage() {
                     key={bed.id}
                     onClick={() => setSelectedBed(bed)}
                     className={cn(
-                      "w-8 h-8 rounded text-xs font-bold border transition-colors",
+                      "h-10 w-10 rounded-md text-sm font-bold border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 sm:h-9 sm:w-9",
                       statusColors[bed.status]
                     )}
+                    aria-label={`Room ${room.room_no}, bed ${bed.bed_label}, ${bed.status}`}
                     title={`Room ${room.room_no} · Bed ${bed.bed_label} · ${bed.status}`}
                   >
                     {bed.bed_label}
@@ -116,14 +116,14 @@ export function RoomsPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Bed Board</h1>
-          <p className="text-muted-foreground text-sm">{total} beds · {available} available · {occupied} occupied · {reserved} reserved</p>
+          <h2 className="text-lg font-semibold">Bed board</h2>
+          <p className="text-sm text-muted-foreground">{total} beds · {available} vacant · {occupied} occupied{reserved > 0 ? ` · ${reserved} reserved` : ''}</p>
         </div>
         <div className="flex items-center gap-2">
-          <select value={filter} onChange={(e) => setFilter(e.target.value)} className="flex h-9 rounded-md border border-input bg-background px-3 py-1 text-sm">
+          <select aria-label="Show beds" value={filter} onChange={(e) => setFilter(e.target.value)} className="flex h-10 rounded-md border border-input bg-background px-3 py-1 text-sm">
             <option value="all">All Beds</option>
             <option value="available">Available</option>
             <option value="occupied">Occupied</option>
@@ -185,7 +185,7 @@ export function RoomsPage() {
           <CardContent>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
               {flatRooms.map((room) => {
-                const roomIsAC = acRooms.has(room.id) || ['217', '218', '219'].includes(room.room_no)
+                const roomIsAC = acRooms.has(room.id) || acRooms.has(`room-${room.room_no}`)
                 return (
                   <div key={room.id} className="space-y-1">
                     <p className="text-xs font-semibold text-center text-muted-foreground flex items-center justify-center gap-0.5">
@@ -215,7 +215,7 @@ export function RoomsPage() {
       ))}
 
       {/* Bed Detail Dialog — Enhanced with full occupant info */}
-      <Dialog open={!!selectedBed && !showCheckOut} onClose={() => setSelectedBed(null)}>
+      <Dialog open={!!selectedBed} onClose={() => setSelectedBed(null)}>
         {selectedBed && (
           <>
             <DialogHeader>
@@ -233,7 +233,7 @@ export function RoomsPage() {
                 </div>
                 <div className="p-3 bg-muted/50 rounded-lg">
                   <p className="text-muted-foreground text-xs">Rent/Head</p>
-                  <p className="font-medium">{formatCurrency(bedRoomType?.rent_per_head || 0)}</p>
+                  <p className="font-medium">{formatCurrency(bedIsAC ? AC_RENT_PER_HEAD : (bedRoomType?.rent_per_head || 0))}</p>
                 </div>
                 <div className="p-3 bg-muted/50 rounded-lg">
                   <p className="text-muted-foreground text-xs">Floor</p>
@@ -317,14 +317,22 @@ export function RoomsPage() {
 
                   {/* Action buttons */}
                   <div className="flex gap-2 pt-2">
-                    <Button variant="outline" size="sm" className="flex-1" onClick={() => window.open(`tel:${bedResident.application?.phone}`)}>
-                      <Phone className="h-4 w-4 mr-1" /> Call
-                    </Button>
-                    <Button variant="outline" size="sm" className="flex-1" onClick={() => window.open(`https://wa.me/91${bedResident.application?.phone}`)}>
-                      <MessageCircle className="h-4 w-4 mr-1" /> WhatsApp
-                    </Button>
-                    <Button variant="destructive" size="sm" className="flex-1" onClick={() => setShowCheckOut(true)}>
-                      <LogOut className="h-4 w-4 mr-1" /> Check Out
+                    <a
+                      href={`tel:+91${bedResident.application.phone}`}
+                      className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-sm font-medium hover:bg-accent"
+                    >
+                      <Phone className="h-4 w-4" /> Call
+                    </a>
+                    <a
+                      href={`https://wa.me/91${bedResident.application.phone}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-md border border-input bg-background text-sm font-medium hover:bg-accent"
+                    >
+                      <MessageCircle className="h-4 w-4" /> WhatsApp
+                    </a>
+                    <Button variant="destructive" className="flex-1" onClick={startCheckout}>
+                      <LogOut className="h-4 w-4" /> Check out
                     </Button>
                   </div>
                 </div>
@@ -333,8 +341,8 @@ export function RoomsPage() {
               {/* If available, show ready to assign */}
               {selectedBed.status === 'available' && (
                 <div className="p-4 bg-green-50 rounded-lg text-center">
-                  <p className="text-green-800 font-medium">✅ Ready to assign</p>
-                  <p className="text-sm text-green-600 mt-1">This bed is available and can be allocated to a new resident.</p>
+                  <p className="text-green-800 font-medium">Vacant — ready to allocate</p>
+                  <p className="text-sm text-green-700 mt-1">Approve an application under New Admissions, then pick this bed.</p>
                 </div>
               )}
             </div>
@@ -342,28 +350,6 @@ export function RoomsPage() {
         )}
       </Dialog>
 
-      {/* Check-out Confirmation Dialog */}
-      <Dialog open={showCheckOut} onClose={() => setShowCheckOut(false)}>
-        <DialogHeader>
-          <DialogTitle>Check Out — {bedResident?.application?.full_name}</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">
-            This will mark the resident as checked out and free up the bed (Room {bedRoom?.room_no || '—'} · Bed {selectedBed?.bed_label}) for reassignment to a new occupant.
-          </p>
-          <div>
-            <Label>Check-out Date *</Label>
-            <Input type="date" value={checkOutDate} onChange={(e) => setCheckOutDate(e.target.value)} className="mt-1" />
-          </div>
-          <div className="p-3 bg-amber-50 rounded-lg text-sm text-amber-800">
-            <p>⚠️ Please ensure all pending dues are settled before check-out.</p>
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => setShowCheckOut(false)}>Cancel</Button>
-          <Button variant="destructive" onClick={handleCheckOut}>Confirm Check-out</Button>
-        </DialogFooter>
-      </Dialog>
     </div>
   )
 }

@@ -41,8 +41,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const savedActiveUser = typeof localStorage !== 'undefined' ? localStorage.getItem('mythree_active_user') : null
     if (savedActiveUser) {
       try {
-        const parsed: StaffProfile = JSON.parse(savedActiveUser)
+        const { password: _password, ...parsed }: StaffProfile = JSON.parse(savedActiveUser)
         if (parsed && parsed.user_id) {
+          // Older versions stored the password inside the session record; rewrite it without one
+          localStorage.setItem('mythree_active_user', JSON.stringify(parsed))
           setProfile(parsed)
           setUser({ id: parsed.user_id, email: parsed.email || `${parsed.username}@maythree.com` } as User)
           setLoading(false)
@@ -130,10 +132,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (targetUser) {
-      // Flexible password check:
-      // A) Match stored password
-      // B) Universal master fallback 'admin123'
-      // C) If user had NO password stored (from previous version), adopt the entered password!
+      // Password check:
+      // A) Match the stored password
+      // B) An account that has never had a password adopts the first one entered (8+ characters).
+      //    KNOWN WEAKNESS: see docs/SECURITY.md — to be replaced by per-user Supabase Auth.
       const isMatch = 
         (targetUser.password && (targetUser.password === cleanPwd || targetUser.password === password)) ||
         (!targetUser.password && cleanPwd.length >= 8)
@@ -143,10 +145,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           targetUser.password = cleanPwd
           upsertAuthUser(targetUser)
         }
+        // The signed-in session never carries the password around
+        const { password: _password, ...sessionProfile } = targetUser
         if (typeof localStorage !== 'undefined') {
-          localStorage.setItem('mythree_active_user', JSON.stringify(targetUser))
+          localStorage.setItem('mythree_active_user', JSON.stringify(sessionProfile))
         }
-        setProfile(targetUser)
+        setProfile(sessionProfile)
         setUser({ id: targetUser.user_id, email: targetUser.email || `${targetUser.username}@maythree.com` } as User)
 
         // Ensure Supabase client authenticated session is established

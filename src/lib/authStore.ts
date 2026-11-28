@@ -205,7 +205,7 @@ export async function syncAuthUsersFromSupabase(): Promise<StaffProfile[]> {
               role: (rawUser.role as StaffRole) || 'staff',
               email: rawUser.email || undefined,
               username: rawUser.username || (rawUser.email ? rawUser.email.split('@')[0] : `user_${rawUser.user_id.slice(-4)}`),
-              password: rawUser.password || 'admin123',
+              password: rawUser.password || undefined,
               created_at: rawUser.created_at || row.performed_at,
               updated_at: rawUser.updated_at || row.performed_at
             }
@@ -251,7 +251,8 @@ export function upsertAuthUser(user: StaffProfile): void {
     ...user,
     email: cleanEmail || undefined,
     username: cleanUsername || `user_${user.user_id.slice(-4)}`,
-    password: user.password || 'admin123',
+    // No shared default password: an account without one must have a password set by an admin
+    password: user.password || undefined,
     updated_at: new Date().toISOString()
   }
 
@@ -292,7 +293,7 @@ export function upsertAuthUser(user: StaffProfile): void {
         role: sanitizedUser.role,
         email: sanitizedUser.email || null,
         username: sanitizedUser.username || sanitizedUser.user_id,
-        password: sanitizedUser.password || 'admin123',
+        password: sanitizedUser.password || '',
         updated_at: new Date().toISOString()
       }).select()
     } catch (err) {
@@ -306,8 +307,9 @@ export function upsertAuthUser(user: StaffProfile): void {
  */
 export function deleteAuthUser(userId: string): void {
   const users = getStoredAuthUsers()
-  // Never delete main admin
-  const filtered = users.filter(u => u.user_id !== userId || u.email === 'admin@maythree.com')
+  // Built-in accounts are part of the hostel setup and are never removed
+  if (DEFAULT_AUTH_USERS.some(u => u.user_id === userId)) return
+  const filtered = users.filter(u => u.user_id !== userId)
   saveAuthUsers(filtered)
 
   // Asynchronously propagate deletion to Supabase cloud
@@ -347,7 +349,7 @@ export function syncStaffListWithAuthStore(staffList: StaffProfile[]): StaffProf
       return {
         ...staff,
         username: staff.username || matched.username || (staff.email ? staff.email.split('@')[0] : 'staff'),
-        password: staff.password || matched.password || 'admin123',
+        password: staff.password || matched.password,
         role: staff.role || matched.role
       }
     } else {
@@ -357,7 +359,7 @@ export function syncStaffListWithAuthStore(staffList: StaffProfile[]): StaffProf
       const newUser: StaffProfile = {
         ...staff,
         username: cleanUsername,
-        password: staff.password || 'admin123',
+        password: staff.password,
         created_at: staff.created_at || new Date().toISOString()
       }
       authUsers.push(newUser)

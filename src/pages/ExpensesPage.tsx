@@ -14,54 +14,36 @@ import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
 import { EmptyState } from '@/components/ui/loading'
 import { useToast } from '@/components/ui/toast'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { formatCurrency, formatDate, todayIST, currentMonthIST } from '@/lib/utils'
 import { Plus, CheckCircle, XCircle, Download, Search } from 'lucide-react'
+import { exportToCsv } from '@/lib/csv'
 
 const expenseSchema = z.object({
-  expense_date: z.string().min(1, 'Date is required'),
-  category_id: z.string().min(1, 'Category is required'),
+  expense_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose the date'),
+  category_id: z.string().min(1, 'Choose a category'),
   vendor_id: z.string().optional(),
-  description: z.string().min(2, 'Description must be at least 2 characters'),
-  amount: z.number().min(1, 'Amount must be greater than 0'),
+  description: z.string().trim().min(2, 'Say what the money was spent on'),
+  amount: z.number({ invalid_type_error: 'Enter the amount' }).positive('Amount must be more than ₹0'),
   paid_from: z.string().min(1, 'Paid from is required'),
   bill_no: z.string().optional(),
 })
 
 type ExpenseFormData = z.infer<typeof expenseSchema>
 
-function exportToCsv(data: Record<string, unknown>[], filename: string) {
-  if (data.length === 0) return
-  const headers = Object.keys(data[0])
-  const csvContent = [
-    headers.join(','),
-    ...data.map(row => headers.map(h => {
-      const val = String(row[h] ?? '')
-      return val.includes(',') || val.includes('"') ? `"${val.replace(/"/g, '""')}"` : val
-    }).join(','))
-  ].join('\n')
-
-  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${filename}.csv`
-  link.click()
-  URL.revokeObjectURL(url)
-}
 
 export function ExpensesPage() {
-  const { expenses, expenseCategories, vendors, addExpense, updateExpenseStatus } = useDemoData()
+  const { expenses, expenseCategories, vendors, cashAccounts, addExpense, updateExpenseStatus } = useDemoData()
   const { profile, isAdmin } = useAuth()
   const { addToast } = useToast()
   const [showForm, setShowForm] = useState(false)
-  const [filterMonth, setFilterMonth] = useState(new Date().toISOString().slice(0, 7))
+  const [filterMonth, setFilterMonth] = useState(currentMonthIST())
   const [filterCategory, setFilterCategory] = useState('all')
   const [search, setSearch] = useState('')
 
   const form = useForm<ExpenseFormData>({
     resolver: zodResolver(expenseSchema),
     defaultValues: {
-      expense_date: new Date().toISOString().split('T')[0],
+      expense_date: todayIST(),
       category_id: '',
       description: '',
       amount: 0,
@@ -79,6 +61,7 @@ export function ExpensesPage() {
   }, [expenses, filterMonth, filterCategory, search])
 
   const monthTotal = filtered.reduce((s, e) => s + e.amount, 0)
+  const errors = form.formState.errors
 
   const categoryTotals = useMemo(() => {
     return expenseCategories.map(c => ({
@@ -89,18 +72,35 @@ export function ExpensesPage() {
     })).filter(c => c.total > 0).sort((a, b) => b.total - a.total)
   }, [expenses, expenseCategories, filterMonth])
 
+  const watchPaidFrom = form.watch('paid_from')
+  const paidFromAccount = cashAccounts.find(a => a.kind === watchPaidFrom)
+
+  const openForm = () => {
+    form.reset({ expense_date: todayIST(), category_id: '', description: '', amount: 0, paid_from: 'petty_cash', bill_no: '', vendor_id: '' })
+    setShowForm(true)
+  }
+
   const handleSubmit = (data: ExpenseFormData) => {
-    addExpense({
-      ...data,
-      vendor_id: data.vendor_id || null,
-      bill_no: data.bill_no || null,
-      bill_photo_path: null,
-      recorded_by: profile?.user_id || 'unknown',
-      category: expenseCategories.find(c => c.id === data.category_id),
-      vendor: vendors.find(v => v.id === data.vendor_id) || undefined,
-    })
+    if (data.expense_date > todayIST()) {
+      form.setError('expense_date', { message: 'Date cannot be in the future' })
+      return
+    }
+    try {
+      addExpense({
+        ...data,
+        vendor_id: data.vendor_id || null,
+        bill_no: data.bill_no || null,
+        bill_photo_path: null,
+        recorded_by: profile?.name || profile?.user_id || 'unknown',
+        category: expenseCategories.find(c => c.id === data.category_id),
+        vendor: vendors.find(v => v.id === data.vendor_id) || undefined,
+      })
+    } catch (err) {
+      // Most often: not enough money in the chosen account
+      form.setError('amount', { message: err instanceof Error ? err.message : 'Could not record this expense' })
+      return
+    }
     addToast({ type: 'success', title: 'Expense recorded', description: `${formatCurrency(data.amount)} under ${expenseCategories.find(c => c.id === data.category_id)?.name}` })
-    form.reset()
     setShowForm(false)
   }
 
@@ -119,25 +119,25 @@ export function ExpensesPage() {
       'Bill No': exp.bill_no || '—',
       'Status': exp.status.toUpperCase(),
     }))
-    exportToCsv(exportData, `expenses_${filterMonth || 'all'}_${new Date().toISOString().split('T')[0]}`)
+    exportToCsv(exportData, `expenses_${filterMonth || 'all'}_${todayIST()}`)
     addToast({ type: 'success', title: 'Export generated', description: `Exported ${filtered.length} expense record(s) to CSV.` })
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Expenses</h1>
-          <p className="text-muted-foreground text-sm">
-            Total for filtered view: <span className="font-semibold text-foreground">{formatCurrency(monthTotal)}</span> ({filtered.length} entries)
+          <h2 className="text-lg font-semibold">Hostel expenses</h2>
+          <p className="text-sm text-muted-foreground">
+            <span className="font-semibold text-foreground">{formatCurrency(monthTotal)}</span> across {filtered.length} {filtered.length === 1 ? 'entry' : 'entries'} in this view
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:flex">
           <Button variant="outline" onClick={handleExport}>
-            <Download className="h-4 w-4 mr-2" /> Export CSV / Excel
+            <Download /> Export CSV
           </Button>
-          <Button onClick={() => setShowForm(true)}>
-            <Plus className="h-4 w-4 mr-2" /> Add Expense
+          <Button onClick={openForm}>
+            <Plus /> Add expense
           </Button>
         </div>
       </div>
@@ -254,54 +254,63 @@ export function ExpensesPage() {
         <DialogHeader>
           <DialogTitle>Add Expense</DialogTitle>
         </DialogHeader>
-        <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
+        <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-4" noValidate>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <Label>Date *</Label>
-              <Input type="date" {...form.register('expense_date')} className="mt-1" />
+              <Label htmlFor="exp-date">Date</Label>
+              <Input id="exp-date" type="date" max={todayIST()} {...form.register('expense_date')} className="mt-1 h-11" />
+              {errors.expense_date && <p className="mt-1 text-xs text-destructive" role="alert">{errors.expense_date.message}</p>}
             </div>
             <div>
-              <Label>Category *</Label>
-              <select {...form.register('category_id')} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm mt-1">
-                <option value="">Select category...</option>
+              <Label htmlFor="exp-category">Category</Label>
+              <select id="exp-category" {...form.register('category_id')} className="mt-1 flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
+                <option value="">Select category…</option>
                 {expenseCategories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
+              {errors.category_id && <p className="mt-1 text-xs text-destructive" role="alert">{errors.category_id.message}</p>}
             </div>
           </div>
           <div>
-            <Label>Description *</Label>
-            <Textarea {...form.register('description')} placeholder="What was purchased or spent on" className="mt-1" />
+            <Label htmlFor="exp-description">What was it for?</Label>
+            <Textarea id="exp-description" {...form.register('description')} placeholder="e.g. Vegetables from market" className="mt-1" />
+            {errors.description && <p className="mt-1 text-xs text-destructive" role="alert">{errors.description.message}</p>}
           </div>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <Label>Amount (₹) *</Label>
-              <Input type="number" {...form.register('amount', { valueAsNumber: true })} className="mt-1" placeholder="e.g. 2500" />
+              <Label htmlFor="exp-amount">Amount (₹)</Label>
+              <Input id="exp-amount" type="number" inputMode="decimal" min={1} step="any" {...form.register('amount', { valueAsNumber: true })} className="mt-1 h-11" placeholder="e.g. 2500" />
+              {errors.amount && <p className="mt-1 text-xs text-destructive" role="alert">{errors.amount.message}</p>}
             </div>
             <div>
-              <Label>Paid From *</Label>
-              <select {...form.register('paid_from')} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm mt-1">
-                <option value="petty_cash">Petty Cash Vault</option>
+              <Label htmlFor="exp-paid-from">Paid from</Label>
+              <select id="exp-paid-from" {...form.register('paid_from')} className="mt-1 flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
+                <option value="petty_cash">Petty Cash</option>
                 {isAdmin && <option value="bank">Hostel Bank Account</option>}
                 {isAdmin && <option value="upi">Hostel UPI Account</option>}
               </select>
+              {paidFromAccount && (
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Available: <span className="font-semibold text-foreground">{formatCurrency(paidFromAccount.balance || 0)}</span>
+                </p>
+              )}
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <Label>Vendor</Label>
-              <select {...form.register('vendor_id')} className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm mt-1">
-                <option value="">None / Direct</option>
+              <Label htmlFor="exp-vendor">Vendor (optional)</Label>
+              <select id="exp-vendor" {...form.register('vendor_id')} className="mt-1 flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
+                <option value="">None / direct purchase</option>
                 {vendors.map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
               </select>
             </div>
             <div>
-              <Label>Bill / Voucher No</Label>
-              <Input {...form.register('bill_no')} className="mt-1" placeholder="Optional" />
+              <Label htmlFor="exp-bill">Bill / voucher no. (optional)</Label>
+              <Input id="exp-bill" {...form.register('bill_no')} className="mt-1 h-11" />
             </div>
           </div>
           <DialogFooter>
             <Button variant="outline" type="button" onClick={() => setShowForm(false)}>Cancel</Button>
-            <Button type="submit">Record Expense</Button>
+            <Button type="submit">Record expense</Button>
           </DialogFooter>
         </form>
       </Dialog>

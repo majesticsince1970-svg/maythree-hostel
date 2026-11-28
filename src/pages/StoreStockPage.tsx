@@ -48,19 +48,28 @@ export function StoreStockPage() {
       }
     })
 
+  const countedNumber = Number(countedQty)
+  const countIsValid = countedQty.trim() !== '' && Number.isInteger(countedNumber) && countedNumber >= 0
+  const damageNumber = Number(damageQty)
+  const damageIsValid = damageQty.trim() !== '' && Number.isInteger(damageNumber) && damageNumber >= 1 && damageNumber <= systemQty
+
   const handlePhysicalCount = () => {
-    if (!selectedProductId || !countedQty) return
-    const counted = Number(countedQty)
+    if (!selectedProductId || !countIsValid) return
     const reason = countReason.trim() || 'Stock matches'
 
-    recordStockAdjustment(selectedProductId, counted, reason)
+    try {
+      recordStockAdjustment(selectedProductId, countedNumber, reason)
+    } catch (err) {
+      addToast({ type: 'error', title: 'Count not saved', description: err instanceof Error ? err.message : 'Please try again.' })
+      return
+    }
 
     addToast({
       type: difference === 0 ? 'success' : 'info',
       title: 'Physical count recorded',
       description: difference === 0
-        ? `${selectedProduct?.name}: Stock matches (${systemQty})`
-        : `${selectedProduct?.name}: Difference of ${difference > 0 ? '+' : ''}${difference} units`
+        ? `${selectedProduct?.name}: stock matches (${systemQty})`
+        : `${selectedProduct?.name}: adjusted by ${difference > 0 ? '+' : ''}${difference} units`
     })
     setShowCount(false)
     setSelectedProductId('')
@@ -69,25 +78,19 @@ export function StoreStockPage() {
   }
 
   const handleDamage = () => {
-    if (!selectedProductId || !damageQty || !damageReason.trim()) return
-    const qty = Number(damageQty)
-    const stock = selectedProduct?.stock_on_hand || 0
+    if (!selectedProductId || !damageIsValid || !damageReason.trim()) return
 
-    if (qty > stock) {
-      addToast({
-        type: 'error',
-        title: 'Insufficient stock',
-        description: `Cannot write off ${qty} units — only ${stock} on hand`
-      })
+    try {
+      recordDamageExpiry(selectedProductId, damageNumber, damageType, damageReason.trim())
+    } catch (err) {
+      addToast({ type: 'error', title: 'Write-off not saved', description: err instanceof Error ? err.message : 'Please try again.' })
       return
     }
-
-    recordDamageExpiry(selectedProductId, qty, damageType, damageReason.trim())
 
     addToast({
       type: 'info',
       title: `${damageType === 'damage' ? 'Damage' : 'Expiry'} recorded`,
-      description: `${selectedProduct?.name}: ${qty} units written off`
+      description: `${selectedProduct?.name}: ${damageNumber} units written off`
     })
     setShowDamage(false)
     setSelectedProductId('')
@@ -96,18 +99,18 @@ export function StoreStockPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <div className="space-y-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold">Stock Management</h1>
-          <p className="text-muted-foreground text-sm">Movements, counts, and adjustments</p>
+          <h2 className="text-lg font-semibold">Stock & audit</h2>
+          <p className="text-sm text-muted-foreground">Stock levels, physical counts and write-offs</p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={() => { setShowDamage(true); setSelectedProductId('') }}>
-            <Trash2 className="h-4 w-4 mr-2" /> Record Damage/Expiry
+        <div className="grid grid-cols-2 gap-2 sm:flex">
+          <Button variant="outline" onClick={() => { setShowDamage(true); setSelectedProductId(''); setDamageQty(''); setDamageReason('') }}>
+            <Trash2 /> Write-off
           </Button>
-          <Button onClick={() => { setShowCount(true); setSelectedProductId('') }}>
-            <ClipboardCheck className="h-4 w-4 mr-2" /> Physical Count
+          <Button onClick={() => { setShowCount(true); setSelectedProductId(''); setCountedQty(''); setCountReason('') }}>
+            <ClipboardCheck /> Physical count
           </Button>
         </div>
       </div>
@@ -259,7 +262,7 @@ export function StoreStockPage() {
           <Button variant="outline" onClick={() => { setShowCount(false); setSelectedProductId(''); setCountedQty(''); setCountReason('') }}>Cancel</Button>
           <Button
             onClick={handlePhysicalCount}
-            disabled={!selectedProductId || !countedQty || (difference !== 0 && !countReason.trim())}
+            disabled={!selectedProductId || !countIsValid || (difference !== 0 && !countReason.trim())}
           >
             Submit Count
           </Button>
@@ -330,7 +333,7 @@ export function StoreStockPage() {
           <Button
             variant="destructive"
             onClick={handleDamage}
-            disabled={!selectedProductId || !damageQty || !damageReason.trim() || Number(damageQty) > (selectedProduct?.stock_on_hand || 0)}
+            disabled={!selectedProductId || !damageIsValid || !damageReason.trim()}
           >
             Record Write-off
           </Button>

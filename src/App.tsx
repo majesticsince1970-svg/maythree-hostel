@@ -1,109 +1,117 @@
+import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { Layout } from '@/components/Layout'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { PageLoading } from '@/components/ui/loading'
+import { Button } from '@/components/ui/button'
+import type { StaffRole } from '@/types/database'
 
-// Module Pages
-import { DashboardPage } from '@/pages/DashboardPage'
-import { AdmissionsPage } from '@/pages/AdmissionsPage'
-import { ResidentsPage } from '@/pages/ResidentsPage'
-import { AttendancePage } from '@/pages/AttendancePage'
-import { AttendanceKioskPage } from '@/pages/AttendanceKioskPage'
-import { AccountsPage } from '@/pages/AccountsPage'
-import { StorePage } from '@/pages/StorePage'
-import { ReportsPage } from '@/pages/ReportsPage'
-import { SettingsPage } from '@/pages/SettingsPage'
+// Pages are code-split so phones on slow connections only download what they open.
+const DashboardPage = lazy(() => import('@/pages/DashboardPage').then(m => ({ default: m.DashboardPage })))
+const AdmissionsPage = lazy(() => import('@/pages/AdmissionsPage').then(m => ({ default: m.AdmissionsPage })))
+const ResidentsPage = lazy(() => import('@/pages/ResidentsPage').then(m => ({ default: m.ResidentsPage })))
+const AttendancePage = lazy(() => import('@/pages/AttendancePage').then(m => ({ default: m.AttendancePage })))
+const AttendanceKioskPage = lazy(() => import('@/pages/AttendanceKioskPage').then(m => ({ default: m.AttendanceKioskPage })))
+const AccountsPage = lazy(() => import('@/pages/AccountsPage').then(m => ({ default: m.AccountsPage })))
+const StorePage = lazy(() => import('@/pages/StorePage').then(m => ({ default: m.StorePage })))
+const ReportsPage = lazy(() => import('@/pages/ReportsPage').then(m => ({ default: m.ReportsPage })))
+const SettingsPage = lazy(() => import('@/pages/SettingsPage').then(m => ({ default: m.SettingsPage })))
+const ApplyPage = lazy(() => import('@/pages/ApplyPage').then(m => ({ default: m.ApplyPage })))
+const ApplyDonePage = lazy(() => import('@/pages/ApplyDonePage').then(m => ({ default: m.ApplyDonePage })))
+const LoginPage = lazy(() => import('@/pages/LoginPage').then(m => ({ default: m.LoginPage })))
 
-// Legacy / Direct Sub-Pages (Preserved for compatibility)
-import { ApplyPage } from '@/pages/ApplyPage'
-import { ApplyDonePage } from '@/pages/ApplyDonePage'
-import { LoginPage } from '@/pages/LoginPage'
-import { ApplicationsPage } from '@/pages/ApplicationsPage'
-import { RoomsPage } from '@/pages/RoomsPage'
-import { PaymentsPage } from '@/pages/PaymentsPage'
-import { ExpensesPage } from '@/pages/ExpensesPage'
-import { CashPage } from '@/pages/CashPage'
-import { StorePOSPage } from '@/pages/StorePOSPage'
-import { StoreProductsPage } from '@/pages/StoreProductsPage'
-import { StorePurchasesPage } from '@/pages/StorePurchasesPage'
-import { StoreStockPage } from '@/pages/StoreStockPage'
+const HOSTEL_ROLES: StaffRole[] = ['admin', 'staff']
+const STORE_ROLES: StaffRole[] = ['admin', 'staff', 'store_staff']
+const ADMIN_ROLES: StaffRole[] = ['admin']
 
-function ProtectedRoute({ children, allowedRoles }: { children: React.ReactNode; allowedRoles?: string[] }) {
+/** Where each role lands after login or when it opens a page it may not use. */
+function homeFor(role: StaffRole | undefined): string {
+  return role === 'store_staff' ? '/store' : '/dashboard'
+}
+
+function NoProfile() {
+  const { signOut } = useAuth()
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-app p-6 text-center">
+      <h1 className="text-xl font-semibold">Your account is not set up yet</h1>
+      <p className="max-w-sm text-sm text-muted-foreground">
+        You are signed in, but no staff role has been assigned to this account. Ask an admin to add you
+        under Settings &rarr; Staff Accounts, then sign in again.
+      </p>
+      <Button variant="outline" onClick={() => signOut()}>Sign out</Button>
+    </div>
+  )
+}
+
+function ProtectedRoute({ children, allowedRoles }: { children: React.ReactNode; allowedRoles?: StaffRole[] }) {
   const { user, profile, loading } = useAuth()
 
   if (loading) return <PageLoading />
   if (!user) return <Navigate to="/login" replace />
-  if (allowedRoles && profile && !allowedRoles.includes(profile.role)) {
-    return <Navigate to="/dashboard" replace />
+  if (!profile) return <NoProfile />
+  if (allowedRoles && !allowedRoles.includes(profile.role)) {
+    return <Navigate to={homeFor(profile.role)} replace />
   }
   return <>{children}</>
 }
 
-function StoreRoute({ children }: { children: React.ReactNode }) {
-  return <ProtectedRoute allowedRoles={['admin', 'staff', 'store_staff']}>{children}</ProtectedRoute>
+function Guard({ roles, children }: { roles: StaffRole[]; children: React.ReactNode }) {
+  return <ProtectedRoute allowedRoles={roles}>{children}</ProtectedRoute>
 }
 
 export default function App() {
-  const { user, loading } = useAuth()
+  const { user, profile, loading } = useAuth()
 
   if (loading) return <PageLoading />
 
+  const home = user ? homeFor(profile?.role) : '/login'
+
   return (
-    <Routes>
-      {/* Public routes */}
-      <Route path="/apply" element={<ApplyPage />} />
-      <Route path="/apply/done" element={<ApplyDonePage />} />
-      <Route path="/login" element={user ? <Navigate to="/dashboard" replace /> : <LoginPage />} />
+    <ErrorBoundary>
+      <Suspense fallback={<PageLoading />}>
+        <Routes>
+          {/* Public routes */}
+          <Route path="/apply" element={<ApplyPage />} />
+          <Route path="/apply/done" element={<ApplyDonePage />} />
+          <Route path="/login" element={user ? <Navigate to={home} replace /> : <LoginPage />} />
 
-      {/* Full-Screen Entrance Kiosk (Without layout sidebar) */}
-      <Route
-        path="/attendance/kiosk"
-        element={
-          <ProtectedRoute allowedRoles={['admin', 'staff']}>
-            <AttendanceKioskPage />
-          </ProtectedRoute>
-        }
-      />
+          {/* Full-screen entrance kiosk (no sidebar) */}
+          <Route
+            path="/attendance/kiosk"
+            element={<Guard roles={HOSTEL_ROLES}><AttendanceKioskPage /></Guard>}
+          />
 
-      {/* Staff routes inside main 8-Module Layout */}
-      <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
-        {/* Module 1: Dashboard */}
-        <Route path="/dashboard" element={<DashboardPage />} />
+          {/* Staff routes inside the main layout */}
+          <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
+            <Route path="/dashboard" element={<Guard roles={HOSTEL_ROLES}><DashboardPage /></Guard>} />
 
-        {/* Module 2: Admissions & Rooms */}
-        <Route path="/admissions" element={<AdmissionsPage />} />
-        <Route path="/applications" element={<ApplicationsPage />} />
-        <Route path="/rooms" element={<RoomsPage />} />
+            <Route path="/admissions" element={<Guard roles={HOSTEL_ROLES}><AdmissionsPage /></Guard>} />
+            <Route path="/residents" element={<Guard roles={HOSTEL_ROLES}><ResidentsPage /></Guard>} />
+            <Route path="/attendance" element={<Guard roles={HOSTEL_ROLES}><AttendancePage /></Guard>} />
+            <Route path="/accounts" element={<Guard roles={HOSTEL_ROLES}><AccountsPage /></Guard>} />
 
-        {/* Module 3: Residents */}
-        <Route path="/residents" element={<ResidentsPage />} />
+            <Route path="/store" element={<Guard roles={STORE_ROLES}><StorePage /></Guard>} />
 
-        {/* Module 4: Attendance (In/Out) */}
-        <Route path="/attendance" element={<AttendancePage />} />
+            <Route path="/reports" element={<Guard roles={ADMIN_ROLES}><ReportsPage /></Guard>} />
+            <Route path="/settings" element={<Guard roles={ADMIN_ROLES}><SettingsPage /></Guard>} />
 
-        {/* Module 5: Accounts */}
-        <Route path="/accounts" element={<AccountsPage />} />
-        <Route path="/payments" element={<PaymentsPage />} />
-        <Route path="/expenses" element={<ExpensesPage />} />
-        <Route path="/cash" element={<CashPage />} />
+            {/* Old direct links keep working, but open inside their module so the tabs stay visible */}
+            <Route path="/applications" element={<Navigate to="/admissions?tab=applications" replace />} />
+            <Route path="/rooms" element={<Navigate to="/admissions?tab=rooms" replace />} />
+            <Route path="/payments" element={<Navigate to="/accounts?tab=payments" replace />} />
+            <Route path="/expenses" element={<Navigate to="/accounts?tab=expenses" replace />} />
+            <Route path="/cash" element={<Navigate to="/accounts?tab=cash" replace />} />
+            <Route path="/store/pos" element={<Navigate to="/store?tab=pos" replace />} />
+            <Route path="/store/products" element={<Navigate to="/store?tab=products" replace />} />
+            <Route path="/store/purchases" element={<Navigate to="/store?tab=purchases" replace />} />
+            <Route path="/store/stock" element={<Navigate to="/store?tab=stock" replace />} />
+          </Route>
 
-        {/* Module 6: Store */}
-        <Route path="/store" element={<StoreRoute><StorePage /></StoreRoute>} />
-        <Route path="/store/pos" element={<StoreRoute><StorePOSPage /></StoreRoute>} />
-        <Route path="/store/products" element={<StoreRoute><StoreProductsPage /></StoreRoute>} />
-        <Route path="/store/purchases" element={<StoreRoute><StorePurchasesPage /></StoreRoute>} />
-        <Route path="/store/stock" element={<StoreRoute><StoreStockPage /></StoreRoute>} />
-
-        {/* Module 7: Reports */}
-        <Route path="/reports" element={<ProtectedRoute allowedRoles={['admin']}><ReportsPage /></ProtectedRoute>} />
-
-        {/* Module 8: Settings */}
-        <Route path="/settings" element={<ProtectedRoute allowedRoles={['admin']}><SettingsPage /></ProtectedRoute>} />
-      </Route>
-
-      {/* Default redirect - login page appears first */}
-      <Route path="/" element={<Navigate to={user ? "/dashboard" : "/login"} replace />} />
-      <Route path="*" element={<Navigate to={user ? "/dashboard" : "/login"} replace />} />
-    </Routes>
+          <Route path="/" element={<Navigate to={home} replace />} />
+          <Route path="*" element={<Navigate to={home} replace />} />
+        </Routes>
+      </Suspense>
+    </ErrorBoundary>
   )
 }

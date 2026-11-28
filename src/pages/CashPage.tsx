@@ -8,32 +8,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Dialog, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { formatCurrency, formatDate, todayIST } from '@/lib/utils'
 import { useToast } from '@/components/ui/toast'
 import {
   Wallet, ArrowUpCircle, ArrowDownCircle, ClipboardCheck,
   ShoppingBag, Building2, Landmark, CreditCard, Download, Filter
 } from 'lucide-react'
+import { exportToCsv } from '@/lib/csv'
 
-function exportToCsv(data: Record<string, unknown>[], filename: string) {
-  if (data.length === 0) return
-  const headers = Object.keys(data[0])
-  const csvContent = [
-    headers.join(','),
-    ...data.map(row => headers.map(h => {
-      const val = String(row[h] ?? '')
-      return val.includes(',') || val.includes('"') ? `"${val.replace(/"/g, '""')}"` : val
-    }).join(','))
-  ].join('\n')
-
-  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${filename}.csv`
-  link.click()
-  URL.revokeObjectURL(url)
-}
 
 const accountIcons: Record<string, typeof Wallet> = {
   petty_cash: Wallet,
@@ -95,8 +77,8 @@ export function CashPage() {
       setShowTopUp(false)
       setTopUpAmount('')
       setTopUpNote('')
-    } catch (err: any) {
-      addToast({ type: 'error', title: 'Transfer failed', description: err.message || 'Error processing top-up' })
+    } catch (err) {
+      addToast({ type: 'error', title: 'Transfer failed', description: err instanceof Error ? err.message : 'Error processing top-up' })
     }
   }
 
@@ -115,7 +97,12 @@ export function CashPage() {
       return
     }
 
-    recordCashCount(countAccount, counted, countNote || 'Daily cash count verified')
+    try {
+      recordCashCount(countAccount, counted, countNote.trim() || undefined)
+    } catch (err) {
+      addToast({ type: 'error', title: 'Count not saved', description: err instanceof Error ? err.message : 'Please try again.' })
+      return
+    }
     addToast({
       type: 'success',
       title: 'Cash count recorded',
@@ -160,7 +147,7 @@ export function CashPage() {
       Source: t.source.replace('_', ' ').toUpperCase(),
       Description: t.note
     }))
-    exportToCsv(exportData, `Mythree_Ledger_${selectedAccountFilter}_${new Date().toISOString().split('T')[0]}`)
+    exportToCsv(exportData, `Mythree_Ledger_${selectedAccountFilter}_${todayIST()}`)
     addToast({ type: 'success', title: 'Ledger Exported', description: `${exportData.length} transactions exported to Excel/CSV.` })
   }
 
@@ -174,7 +161,7 @@ export function CashPage() {
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">Cash & Bank Ledgers</h1>
+          <h2 className="text-lg font-semibold">Cash & bank book</h2>
           <p className="text-muted-foreground text-sm">
             Cash in Hand: <span className="font-semibold text-foreground">{formatCurrency(physicalCashBalance)}</span> ·
             Bank & UPI: <span className="font-semibold text-foreground">{formatCurrency(digitalBankBalance)}</span> ·

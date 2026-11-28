@@ -1,33 +1,35 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { useDemoData } from '@/contexts/DemoDataContext'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
-import { BRAND } from '@/lib/brandConfig'
 import { MythreeLogo } from '@/components/MythreeLogo'
+import type { StaffRole } from '@/types/database'
+import type { LucideIcon } from 'lucide-react'
 import {
   LayoutDashboard, BedDouble, Users, Clock,
   Landmark, Store, BarChart3, Settings,
-  LogOut, Menu, X, ChevronDown, ChevronRight,
+  LogOut, Menu, X,
   ClipboardList, QrCode, CreditCard, Receipt, Wallet,
   ShoppingCart, Package, TruckIcon, ClipboardCheck,
-  Building2, Tablet, UserCheck, UserMinus
+  Tablet, UserCheck, UserMinus, AlertTriangle
 } from 'lucide-react'
 
 interface SubItem {
   path: string
   label: string
-  icon?: any
+  icon?: LucideIcon
 }
 
 interface NavModule {
   id: string
   path: string
   label: string
-  icon: any
-  roles: string[]
+  shortLabel: string
+  icon: LucideIcon
+  roles: StaffRole[]
   subPaths: string[]
   subItems?: SubItem[]
 }
@@ -37,6 +39,7 @@ const navModules: NavModule[] = [
     id: 'dashboard',
     path: '/dashboard',
     label: 'Dashboard',
+    shortLabel: 'Home',
     icon: LayoutDashboard,
     roles: ['admin', 'staff'],
     subPaths: ['/dashboard'],
@@ -45,6 +48,7 @@ const navModules: NavModule[] = [
     id: 'admissions',
     path: '/admissions',
     label: 'Admissions & Rooms',
+    shortLabel: 'Admissions',
     icon: BedDouble,
     roles: ['admin', 'staff'],
     subPaths: ['/admissions', '/applications', '/rooms'],
@@ -59,6 +63,7 @@ const navModules: NavModule[] = [
     id: 'residents',
     path: '/residents',
     label: 'Residents',
+    shortLabel: 'Residents',
     icon: Users,
     roles: ['admin', 'staff'],
     subPaths: ['/residents'],
@@ -67,9 +72,10 @@ const navModules: NavModule[] = [
     id: 'attendance',
     path: '/attendance',
     label: 'Attendance (In/Out)',
+    shortLabel: 'In/Out',
     icon: Clock,
     roles: ['admin', 'staff'],
-    subPaths: ['/attendance', '/attendance/kiosk'],
+    subPaths: ['/attendance'],
     subItems: [
       { path: '/attendance?tab=live', label: 'Who is In / Out', icon: UserCheck },
       { path: '/attendance?tab=log', label: 'Movement Log', icon: Clock },
@@ -80,6 +86,7 @@ const navModules: NavModule[] = [
     id: 'accounts',
     path: '/accounts',
     label: 'Accounts',
+    shortLabel: 'Accounts',
     icon: Landmark,
     roles: ['admin', 'staff'],
     subPaths: ['/accounts', '/payments', '/expenses', '/cash'],
@@ -93,9 +100,10 @@ const navModules: NavModule[] = [
     id: 'store',
     path: '/store',
     label: 'Store',
+    shortLabel: 'Store',
     icon: Store,
     roles: ['admin', 'staff', 'store_staff'],
-    subPaths: ['/store', '/store/pos', '/store/products', '/store/purchases', '/store/stock'],
+    subPaths: ['/store'],
     subItems: [
       { path: '/store?tab=pos', label: 'Store POS & Orders', icon: ShoppingCart },
       { path: '/store?tab=products', label: 'Products Catalog', icon: Package },
@@ -107,6 +115,7 @@ const navModules: NavModule[] = [
     id: 'reports',
     path: '/reports',
     label: 'Reports',
+    shortLabel: 'Reports',
     icon: BarChart3,
     roles: ['admin'],
     subPaths: ['/reports'],
@@ -115,16 +124,27 @@ const navModules: NavModule[] = [
     id: 'settings',
     path: '/settings',
     label: 'Settings',
+    shortLabel: 'Settings',
     icon: Settings,
     roles: ['admin'],
     subPaths: ['/settings'],
   },
 ]
 
+/** Modules pinned to the phone bottom bar, in order. The rest live behind "More". */
+const BOTTOM_BAR_IDS = ['dashboard', 'admissions', 'residents', 'accounts', 'store']
+const MAX_BOTTOM_ITEMS = 4
+
+const ROLE_LABEL: Record<StaffRole, string> = {
+  admin: 'Admin',
+  staff: 'Staff',
+  store_staff: 'Store Staff',
+}
+
 export function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const { profile, signOut } = useAuth()
-  const { applications } = useDemoData()
+  const { applications, storageError } = useDemoData()
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -133,156 +153,258 @@ export function Layout() {
   ).length
 
   const filteredModules = navModules.filter(m => profile && m.roles.includes(profile.role))
+  const bottomModules = BOTTOM_BAR_IDS
+    .map(id => filteredModules.find(m => m.id === id))
+    .filter((m): m is NavModule => Boolean(m))
+    .slice(0, MAX_BOTTOM_ITEMS)
+
+  // Close the drawer whenever the route changes, and on Escape
+  useEffect(() => {
+    setSidebarOpen(false)
+  }, [location.pathname, location.search])
+
+  useEffect(() => {
+    if (!sidebarOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [sidebarOpen])
 
   const handleSignOut = async () => {
     await signOut()
     navigate('/login')
   }
 
-  const isModuleActive = (module: NavModule) => {
-    if (location.pathname === module.path) return true
-    return module.subPaths.some(sp => location.pathname === sp || location.pathname.startsWith(sp + '/'))
+  const isModuleActive = (module: NavModule) =>
+    module.subPaths.some(sp => location.pathname === sp || location.pathname.startsWith(sp + '/'))
+
+  const isSubItemActive = (module: NavModule, sub: SubItem) => {
+    const [subPath, subQuery] = sub.path.split('?')
+    if (location.pathname !== subPath) return false
+    if (!subQuery) return true
+    const wanted = new URLSearchParams(subQuery).get('tab')
+    const current = new URLSearchParams(location.search).get('tab')
+    // The first sub-item is the module's default tab
+    return current ? current === wanted : module.subItems?.[0]?.path === sub.path
   }
 
+  const activeModule = filteredModules.find(isModuleActive)
+  const moreIsActive = Boolean(activeModule) && !bottomModules.some(m => m.id === activeModule?.id)
+
   return (
-    <div className="min-h-screen bg-background">
-      {/* Mobile Header (Hidden in print) */}
-      <div className="lg:hidden flex items-center justify-between p-4 border-b bg-card no-print">
-        <button onClick={() => setSidebarOpen(true)} className="p-2 -ml-2 rounded-lg hover:bg-muted">
+    <div className="min-h-screen bg-app">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[70] focus:rounded-md focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground"
+      >
+        Skip to content
+      </a>
+
+      {/* Mobile top bar (hidden in print) */}
+      <header className="lg:hidden sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b bg-card/95 px-2 backdrop-blur no-print">
+        <button
+          type="button"
+          onClick={() => setSidebarOpen(true)}
+          aria-label="Open menu"
+          aria-expanded={sidebarOpen}
+          className="flex h-11 w-11 items-center justify-center rounded-lg text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
           <Menu className="h-6 w-6" />
         </button>
-        <Link to="/dashboard" className="flex items-center">
+        <Link to={filteredModules[0]?.path || '/dashboard'} className="flex items-center" aria-label="Go to home">
           <MythreeLogo variant="horizontal" size="sm" />
         </Link>
-        <div className="w-8" />
-      </div>
+        <div
+          className="mr-1 flex h-9 w-9 items-center justify-center rounded-full bg-primary/10 text-sm font-bold text-primary select-none"
+          title={profile?.name}
+          aria-hidden="true"
+        >
+          {profile?.name?.charAt(0).toUpperCase() || 'U'}
+        </div>
+      </header>
 
-      {/* Sidebar (Hidden in print) */}
-      <aside className={cn(
-        "fixed inset-y-0 left-0 z-50 w-64 bg-card border-r flex flex-col justify-between transform transition-transform duration-200 ease-in-out lg:translate-x-0 no-print",
-        sidebarOpen ? "translate-x-0" : "-translate-x-full"
-      )}>
-        <div>
-          {/* Brand header */}
-          <div className="flex items-center justify-between p-4 border-b">
-            <Link to="/dashboard" onClick={() => setSidebarOpen(false)} className="flex items-center gap-2">
-              <MythreeLogo variant="horizontal" size="md" />
-            </Link>
-            <button onClick={() => setSidebarOpen(false)} className="lg:hidden p-1.5 rounded-lg hover:bg-muted text-muted-foreground">
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-
-          {/* Module Navigation List */}
-          <nav className="p-3 space-y-1.5 overflow-y-auto max-h-[calc(100vh-160px)]">
-            {filteredModules.map((module) => {
-              const active = isModuleActive(module)
-              const Icon = module.icon
-
-              return (
-                <div key={module.id} className="space-y-1">
-                  <Link
-                    to={module.path}
-                    onClick={() => setSidebarOpen(false)}
-                    className={cn(
-                      "flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-all group",
-                      active
-                        ? "bg-primary text-primary-foreground shadow-sm"
-                        : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                    )}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Icon className={cn("h-4 w-4 shrink-0 transition-transform group-hover:scale-110", active ? "text-primary-foreground" : "text-muted-foreground")} />
-                      <span className="truncate">{module.label}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {module.id === 'admissions' && pendingVerificationCount > 0 && (
-                        <Badge variant="destructive" className="text-[10px] px-1.5 py-0 h-4 shadow-sm animate-pulse">
-                          {pendingVerificationCount}
-                        </Badge>
-                      )}
-                    </div>
-                  </Link>
-
-                  {/* Sub-item Quick Links for active modules */}
-                  {active && module.subItems && (
-                    <div className="pl-6 pr-1 py-1 space-y-1 border-l-2 border-primary/30 ml-4 my-1">
-                      {module.subItems.map((sub) => {
-                        const SubIcon = sub.icon
-                        const isNewAdmissions = sub.path.includes('tab=applications')
-                        return (
-                          <Link
-                            key={sub.path}
-                            to={sub.path}
-                            onClick={() => setSidebarOpen(false)}
-                            className="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors"
-                          >
-                            <div className="flex items-center gap-2 truncate">
-                              {SubIcon && <SubIcon className="h-3.5 w-3.5 shrink-0 opacity-70" />}
-                              <span className="truncate">{sub.label}</span>
-                            </div>
-                            {isNewAdmissions && pendingVerificationCount > 0 && (
-                              <Badge variant="destructive" className="text-[9px] px-1 py-0 h-3.5">
-                                {pendingVerificationCount}
-                              </Badge>
-                            )}
-                          </Link>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </nav>
+      {/* Sidebar / drawer (hidden in print) */}
+      <aside
+        className={cn(
+          "fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r bg-card transition-transform duration-200 ease-in-out lg:w-64 lg:translate-x-0 no-print",
+          sidebarOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"
+        )}
+        aria-label="Main navigation"
+      >
+        {/* Brand header */}
+        <div className="flex h-16 shrink-0 items-center justify-between border-b px-4">
+          <Link to={filteredModules[0]?.path || '/dashboard'} className="flex items-center gap-2">
+            <MythreeLogo variant="horizontal" size="md" />
+          </Link>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close menu"
+            className="flex h-10 w-10 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted lg:hidden"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
 
-        {/* User profile & Sign Out */}
-        <div className="p-3 border-t bg-card/60 backdrop-blur">
-          <div className="p-2.5 rounded-xl bg-muted/40 border mb-2">
-            <div className="flex items-center gap-2.5">
-              <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary font-bold flex items-center justify-center text-xs shrink-0 select-none">
-                {profile?.name?.charAt(0) || 'U'}
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-semibold truncate leading-none text-foreground select-none">{profile?.name || 'Staff'}</p>
-                <div className="flex items-center gap-1.5 mt-1">
-                  <Badge
-                    variant={profile?.role === 'admin' ? 'default' : 'outline'}
-                    className="text-[9px] px-1.5 py-0 capitalize select-none pointer-events-none"
-                  >
-                    {profile?.role === 'admin' ? 'Admin' : profile?.role === 'staff' ? 'Staff' : 'Store Staff'}
-                  </Badge>
-                  <span className="text-[10px] text-muted-foreground select-none">
-                    {profile?.role === 'admin' ? 'Full Control' : 'Input Only'}
+        {/* Module navigation */}
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+          {filteredModules.map((module) => {
+            const active = isModuleActive(module)
+            const Icon = module.icon
+
+            return (
+              <div key={module.id}>
+                <Link
+                  to={module.path}
+                  aria-current={active ? 'page' : undefined}
+                  className={cn(
+                    "group flex min-h-[44px] items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    active
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-3">
+                    <Icon className="h-[18px] w-[18px] shrink-0" />
+                    <span className="truncate">{module.label}</span>
                   </span>
-                </div>
+                  {module.id === 'admissions' && pendingVerificationCount > 0 && (
+                    <Badge
+                      variant="destructive"
+                      className="h-5 min-w-5 justify-center px-1.5 py-0 text-[11px]"
+                      aria-label={`${pendingVerificationCount} applications waiting`}
+                    >
+                      {pendingVerificationCount}
+                    </Badge>
+                  )}
+                </Link>
+
+                {/* Sub-items for the active module */}
+                {active && module.subItems && (
+                  <div className="my-1 ml-5 space-y-0.5 border-l-2 border-primary/20 pl-3">
+                    {module.subItems.map((sub) => {
+                      const SubIcon = sub.icon
+                      const subActive = isSubItemActive(module, sub)
+                      return (
+                        <Link
+                          key={sub.path}
+                          to={sub.path}
+                          aria-current={subActive ? 'page' : undefined}
+                          className={cn(
+                            "flex min-h-[36px] items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors",
+                            subActive
+                              ? "bg-primary/10 text-primary"
+                              : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                          )}
+                        >
+                          {SubIcon && <SubIcon className="h-3.5 w-3.5 shrink-0 opacity-80" />}
+                          <span className="truncate">{sub.label}</span>
+                        </Link>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
+            )
+          })}
+        </nav>
+
+        {/* User profile & sign out */}
+        <div className="shrink-0 border-t p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="mb-2 flex items-center gap-3 rounded-xl border bg-muted/40 p-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-bold text-primary select-none">
+              {profile?.name?.charAt(0).toUpperCase() || 'U'}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold leading-tight text-foreground">{profile?.name || 'Staff'}</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {profile ? ROLE_LABEL[profile.role] : 'Staff'}
+              </p>
             </div>
           </div>
           <Button
             variant="outline"
             size="sm"
-            className="w-full text-xs h-8 text-destructive hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30"
+            className="w-full text-destructive hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
             onClick={handleSignOut}
           >
-            <LogOut className="h-3.5 w-3.5 mr-1.5" />
-            Logout
+            <LogOut className="mr-1.5 h-4 w-4" />
+            Log out
           </Button>
         </div>
       </aside>
 
-      {/* Backdrop overlay for mobile */}
+      {/* Backdrop for the mobile drawer */}
       {sidebarOpen && (
-        <div className="fixed inset-0 bg-black/50 z-40 lg:hidden backdrop-blur-xs no-print" onClick={() => setSidebarOpen(false)} />
+        <div
+          className="fixed inset-0 z-40 bg-black/50 lg:hidden no-print"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
       )}
 
-      {/* Main App Content */}
-      <main className="lg:ml-64 min-h-screen print:ml-0 print:min-h-0">
-        <div className="p-4 md:p-6 lg:p-8 max-w-7xl mx-auto print:p-0 print:max-w-none">
+      {/* Main content */}
+      <main id="main-content" className="min-h-screen lg:ml-64 print:ml-0 print:min-h-0">
+        {storageError && (
+          <div role="alert" className="flex items-start gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-3 text-sm font-medium text-destructive no-print">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{storageError}</span>
+          </div>
+        )}
+        <div className="mx-auto max-w-7xl p-4 pb-24 md:p-6 md:pb-24 lg:p-8 print:max-w-none print:p-0">
           <Outlet />
         </div>
       </main>
+
+      {/* Phone bottom tab bar (hidden in print) */}
+      <nav
+        className="fixed inset-x-0 bottom-0 z-30 border-t bg-card/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden no-print"
+        aria-label="Quick navigation"
+      >
+        <div className="mx-auto flex max-w-lg items-stretch">
+          {bottomModules.map((module) => {
+            const active = isModuleActive(module)
+            const Icon = module.icon
+            const showBadge = module.id === 'admissions' && pendingVerificationCount > 0
+            return (
+              <Link
+                key={module.id}
+                to={module.path}
+                aria-current={active ? 'page' : undefined}
+                className={cn(
+                  "relative flex min-h-[56px] flex-1 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:bg-muted",
+                  active ? "text-primary" : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <span className={cn("relative flex h-7 w-12 items-center justify-center rounded-full transition-colors", active && "bg-primary/10")}>
+                  <Icon className="h-5 w-5" />
+                  {showBadge && (
+                    <span className="absolute -top-1 right-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-bold text-destructive-foreground">
+                      {pendingVerificationCount}
+                    </span>
+                  )}
+                </span>
+                <span className={cn(active && "font-semibold")}>{module.shortLabel}</span>
+              </Link>
+            )
+          })}
+          <button
+            type="button"
+            onClick={() => setSidebarOpen(true)}
+            className={cn(
+              "flex min-h-[56px] flex-1 flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:bg-muted",
+              moreIsActive ? "text-primary" : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            <span className={cn("flex h-7 w-12 items-center justify-center rounded-full", moreIsActive && "bg-primary/10")}>
+              <Menu className="h-5 w-5" />
+            </span>
+            <span className={cn(moreIsActive && "font-semibold")}>More</span>
+          </button>
+        </div>
+      </nav>
     </div>
   )
 }

@@ -29,7 +29,10 @@
     --border: 214.3 31.8% 91.4%;
     --input: 214.3 31.8% 91.4%;
     --ring: 209 70% 21%;
-    --radius: 0.5rem;
+    --radius: 0.625rem;
+
+    /* Page canvas behind cards: a faint cool grey so white cards read as surfaces */
+    --app: 210 33% 97.5%;
   }
 
   .dark {
@@ -55,6 +58,7 @@
     --border: 217.2 32.6% 17.5%;
     --input: 217.2 32.6% 17.5%;
     --ring: 209 85% 58%;
+    --app: 222.2 84% 4.9%;
   }
 }
 
@@ -62,9 +66,38 @@
   * {
     @apply border-border;
   }
+  html {
+    -webkit-text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground antialiased;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    font-feature-settings: "tnum" 1;
+  }
+  /* Phones zoom the page when a focused field is under 16px; keep fields at 16px on touch screens */
+  @media (max-width: 767px) {
+    input, select, textarea {
+      font-size: 16px !important;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer utilities {
+  .scrollbar-none {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
   }
 }
 
@@ -110,11 +143,6 @@
   input:not([type="checkbox"]),
   select,
   textarea {
-    display: none !important;
-  }
-
-  /* When an isolated dialog or printable document is open, hide the background app tree */
-  body:has([role="dialog"]) main {
     display: none !important;
   }
 

@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
 import { numberToWordsINR } from '@/lib/numberToWords'
+import { todayIST, currentMonthIST, newId, formatCurrency } from '@/lib/utils'
+import { documentKey, getAllDocuments, putDocuments, type StoredDocument } from '@/lib/docStore'
 import type {
-  Application, Bed, Room, RoomType, Flat, Resident, Payment,
+  Application, Bed, Room, RoomType, Flat, Resident, Payment, Document as ApplicantDocument,
   ExpenseCategory, Expense, CashAccount, CashTransaction,
   Product, Vendor, Sale, SaleItem, StockMovement, StockPurchase, StockPurchaseItem, StockCount,
   DashboardStats, RentDueView, PublicRoomOption,
@@ -46,6 +48,43 @@ export interface VacateResidentParams {
 
 const DEMO_MODE = false
 const STORAGE_KEY = 'mythree_hostel_state_v10'
+
+/** Movement history kept on the device. Older entries are dropped so storage never fills up. */
+const MAX_PERSISTED_ATTENDANCE_LOGS = 4000
+
+/** Next number in a "PREFIX-0007" style sequence, based on the highest one already issued. */
+function nextSequence(existing: Array<string | null | undefined>): number {
+  let max = 0
+  for (const value of existing) {
+    const match = value?.match(/(\d+)\s*$/)
+    if (match) max = Math.max(max, parseInt(match[1], 10))
+  }
+  return max + 1
+}
+
+/** Merge two document lists for the same application, keeping whichever copy has the file content. */
+function mergeDocuments(
+  local: ApplicantDocument[] | undefined,
+  remote: ApplicantDocument[] | undefined
+): ApplicantDocument[] {
+  const byKind = new Map<string, ApplicantDocument>()
+  for (const doc of local || []) byKind.set(doc.kind, doc)
+  for (const doc of remote || []) {
+    const existing = byKind.get(doc.kind)
+    byKind.set(doc.kind, {
+      ...existing,
+      ...doc,
+      storage_path: doc.storage_path || existing?.storage_path || '',
+    })
+  }
+  return Array.from(byKind.values())
+}
+
+function requirePositiveAmount(amount: number, what: string): void {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new Error(`${what} must be more than ₹0.`)
+  }
+}
 
 // ── Clean Hostel Data: 169 beds, 0 occupied, 169 vacant, 0 active residents, structure strictly preserved ──
 const seedData = generateCompleteHostelData(seedRoomTypes, false)
@@ -150,6 +189,8 @@ function getStoredState() {
 // ────────────────────────────────────────────────────────────────────
 interface DemoDataContextType {
   isDemoMode: boolean
+  /** Set when this device could not save its data (for example, browser storage is full). */
+  storageError: string | null
   // Read
   roomTypes: RoomType[]
   flats: Flat[]
@@ -192,6 +233,8 @@ interface DemoDataContextType {
   // Application actions
   addApplication: (app: Omit<Application, 'id' | 'ref_no' | 'submitted_at' | 'status' | 'reviewed_by' | 'review_note'>) => Promise<Application>
   refreshApplications: () => Promise<void>
+  /** Fetches the uploaded files (photo, ID proof…) for one application when its details are opened. */
+  loadApplicationDocuments: (applicationId: string) => Promise<void>
   updateApplicationStatus: (id: string, status: ApplicationStatus, note?: string) => void
   updateApplicationDetails: (id: string, details: Partial<Application>) => void
   // Bed allocation & checkout
@@ -221,7 +264,7 @@ interface DemoDataContextType {
   updateProduct: (id: string, changes: Partial<Product>) => void
   addVendor: (vendor: { name: string; phone?: string }) => Vendor
   recordSale: (items: { productId: string; qty: number; unitPrice: number }[], paymentMode: SalePaymentMode, residentId?: string | null) => Sale
-  recordPurchase: (vendorId: string | null, invoiceNo: string, paidFrom: string, items: { productId: string; qty: number; unitCost: number }[]) => StockPurchase
+  recordPurchase: (vendorId: string | null, invoiceNo: string, paidFrom: string, items: { productId: string; qty: number; unitCost: number }[], purchasedOn?: string) => StockPurchase
   recordStockAdjustment: (productId: string, countedQty: number, reason: string) => void
   recordDamageExpiry: (productId: string, qty: number, type: 'damage' | 'expiry', reason: string) => void
   // Settings
@@ -242,7 +285,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
   const [roomTypes, setRoomTypes] = useState<RoomType[]>(stored?.roomTypes || initialRoomTypes)
   const [rooms, setRooms] = useState<Room[]>(stored?.rooms || initRooms)
-  const [beds, setBeds] = useState<Bed[]>(stored?.beds || initBeds)
+  const [rawBeds, setBeds] = useState<Bed[]>(stored?.beds || initBeds)
   const [applications, setApplications] = useState<Application[]>(stored?.applications || initApplications)
   const [residents, setResidents] = useState<Resident[]>(stored?.residents || initResidents)
   const [payments, setPayments] = useState<Payment[]>(stored?.payments || initPayments)
@@ -266,16 +309,43 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     stored?.acRooms ? new Set(stored.acRooms) : acRoomIds
   )
   const [vendors, setVendors] = useState<Vendor[]>(stored?.vendors || initVendors)
+  const [storageError, setStorageError] = useState<string | null>(null)
+  const [savedDocKeys, setSavedDocKeys] = useState<Set<string>>(() => new Set())
+
+  // Occupancy is computed per bed from the residents who hold it, never trusted from a stored flag:
+  // a bed with an active resident is always shown as occupied, even if a status write was lost.
+  const beds = useMemo<Bed[]>(() => {
+    const heldBedIds = new Set(
+      residents.filter(r => r.status === 'active' || r.status === 'notice').map(r => r.bed_id)
+    )
+    if (heldBedIds.size === 0) return rawBeds
+    return rawBeds.map(b => (heldBedIds.has(b.id) && b.status !== 'occupied' ? { ...b, status: 'occupied' as BedStatus } : b))
+  }, [rawBeds, residents])
 
   // ── Sync to localStorage on every change ──
   useEffect(() => {
     try {
+      // Uploaded files are kept in IndexedDB (see docStore); only strip the copies that are safely there.
+      const lightApplications = applications.map(app => {
+        if (!app.documents?.some(d => d.storage_path?.startsWith('data:'))) return app
+        return {
+          ...app,
+          documents: app.documents.map(d =>
+            d.storage_path?.startsWith('data:') && savedDocKeys.has(documentKey(app.id, d.kind))
+              ? { ...d, storage_path: '' }
+              : d
+          ),
+        }
+      })
+      const lightResidents = residents.map(r =>
+        r.application?.documents?.length ? { ...r, application: { ...r.application, documents: [] } } : r
+      )
       const stateToPersist = {
         roomTypes,
         rooms,
-        beds,
-        applications,
-        residents,
+        beds: rawBeds,
+        applications: lightApplications,
+        residents: lightResidents,
         payments,
         expenses,
         cashAccounts,
@@ -289,20 +359,72 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
         vacatedResidents,
         checkoutReceipts,
         checkoutRentRule,
-        attendanceLogs,
+        attendanceLogs: attendanceLogs.slice(0, MAX_PERSISTED_ATTENDANCE_LOGS),
         acRooms: Array.from(acRoomsState),
         vendors,
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(stateToPersist))
+      setStorageError(null)
     } catch (err) {
       console.warn('Failed to save to localStorage:', err)
+      setStorageError(
+        'This device could not save your latest changes (browser storage is full or blocked). ' +
+        'Do not close this tab — tell your admin before entering more data.'
+      )
     }
   }, [
-    roomTypes, rooms, beds, applications, residents, payments, expenses,
+    roomTypes, rooms, rawBeds, applications, residents, payments, expenses,
     cashAccounts, cashTransactions, products, sales, stockMovements,
     stockPurchases, stockCounts, staffList, vacatedResidents, checkoutReceipts,
-    checkoutRentRule, attendanceLogs, acRoomsState
+    checkoutRentRule, attendanceLogs, acRoomsState, vendors, savedDocKeys
   ])
+
+  // ── Applicant documents live in IndexedDB so they cannot fill up localStorage ──
+  useEffect(() => {
+    let cancelled = false
+    getAllDocuments()
+      .then(storedDocs => {
+        if (cancelled || storedDocs.length === 0) return
+        const byApplication = new Map<string, StoredDocument[]>()
+        for (const doc of storedDocs) {
+          const list = byApplication.get(doc.application_id) || []
+          list.push(doc)
+          byApplication.set(doc.application_id, list)
+        }
+        setSavedDocKeys(prev => new Set([...prev, ...storedDocs.map(d => d.key)]))
+        setApplications(prev => prev.map(app => {
+          const mine = byApplication.get(app.id)
+          if (!mine) return app
+          const cached: ApplicantDocument[] = mine.map(d => ({
+            id: d.key, application_id: d.application_id, kind: d.kind, storage_path: d.storage_path, verified: d.verified,
+          }))
+          return { ...app, documents: mergeDocuments(cached, (app.documents || []).filter(d => d.storage_path)) }
+        }))
+      })
+      .catch(err => console.warn('[Documents] Device document store unavailable:', err))
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    const pending: StoredDocument[] = []
+    for (const app of applications) {
+      for (const doc of app.documents || []) {
+        if (!doc.storage_path?.startsWith('data:')) continue
+        const key = documentKey(app.id, doc.kind)
+        if (!savedDocKeys.has(key)) {
+          pending.push({ key, application_id: app.id, kind: doc.kind, storage_path: doc.storage_path, verified: !!doc.verified })
+        }
+      }
+    }
+    if (pending.length === 0) return
+    let cancelled = false
+    putDocuments(pending)
+      .then(keys => {
+        if (!cancelled) setSavedDocKeys(prev => new Set([...prev, ...keys]))
+      })
+      .catch(err => console.warn('[Documents] Could not cache documents on this device:', err))
+    return () => { cancelled = true }
+  }, [applications, savedDocKeys])
 
   // ── Listen for cross-tab updates ──
   useEffect(() => {
@@ -313,7 +435,13 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
           if (fresh.roomTypes) setRoomTypes(fresh.roomTypes)
           if (fresh.rooms) setRooms(fresh.rooms)
           if (fresh.beds) setBeds(fresh.beds)
-          if (fresh.applications) setApplications(fresh.applications)
+          if (fresh.applications) {
+            const incoming = fresh.applications as Application[]
+            setApplications(prev => {
+              const previous = new Map(prev.map(a => [a.id, a]))
+              return incoming.map(a => ({ ...a, documents: mergeDocuments(previous.get(a.id)?.documents, a.documents) }))
+            })
+          }
           if (fresh.residents) setResidents(fresh.residents)
           if (fresh.payments) setPayments(fresh.payments)
           if (fresh.expenses) setExpenses(fresh.expenses)
@@ -330,6 +458,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
           if (fresh.checkoutRentRule) setCheckoutRentRule(fresh.checkoutRentRule)
           if (fresh.attendanceLogs) setAttendanceLogs(fresh.attendanceLogs)
           if (fresh.acRooms) setAcRooms(new Set(fresh.acRooms))
+          if (fresh.vendors) setVendors(fresh.vendors)
         } catch (err) {
           console.warn('Cross-tab sync error:', err)
         }
@@ -355,7 +484,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
           { data: remoteRooms },
           { data: remoteBeds },
         ] = await Promise.all([
-          supabase.from('applications').select('*, documents(*)').order('submitted_at', { ascending: false }),
+          supabase.from('applications').select('*, documents(id, application_id, kind, verified)').order('submitted_at', { ascending: false }),
           supabase.from('residents').select('*, application:applications(*), bed:beds(*, room:rooms(*))'),
           supabase.from('payments').select('*'),
           supabase.from('products').select('*'),
@@ -364,9 +493,29 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
           supabase.from('rooms').select('*'),
           supabase.from('beds').select('*'),
         ])
+        const [{ data: remoteRoomTypes }, { data: remoteFlats }] = await Promise.all([
+          supabase.from('room_types').select('id, name'),
+          supabase.from('flats').select('id, code'),
+        ])
 
         if (remoteRooms && remoteRooms.length > 0) {
-          setRooms(remoteRooms as Room[])
+          // The database identifies room types and flats by UUID; this app's price list and
+          // bed board use their own ids. Translate by name/code so every room keeps its type and flat.
+          const typeIdByRemote = new Map<string, string>()
+          for (const rt of (remoteRoomTypes || []) as Array<{ id: string; name: string }>) {
+            const local = initialRoomTypes.find(l => l.name.toLowerCase() === rt.name.toLowerCase())
+            if (local) typeIdByRemote.set(rt.id, local.id)
+          }
+          const flatIdByRemote = new Map<string, string>()
+          for (const fl of (remoteFlats || []) as Array<{ id: string; code: string }>) {
+            const local = flats.find(l => l.code === fl.code)
+            if (local) flatIdByRemote.set(fl.id, local.id)
+          }
+          setRooms((remoteRooms as Room[]).map(r => ({
+            ...r,
+            room_type_id: typeIdByRemote.get(r.room_type_id) || r.room_type_id,
+            flat_id: r.flat_id ? (flatIdByRemote.get(r.flat_id) || r.flat_id) : r.flat_id,
+          })))
         }
 
         if (remoteBeds && remoteBeds.length > 0) {
@@ -400,7 +549,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
                 map.set(localApp.id, {
                   ...localApp,
                   ...remote,
-                  documents: (remote.documents && remote.documents.length > 0) ? remote.documents : (localApp.documents || [])
+                  documents: mergeDocuments(localApp.documents, remote.documents)
                 })
               }
             }
@@ -578,11 +727,11 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     const reserved = beds.filter(b => b.status === 'reserved').length
     const maintenance = beds.filter(b => b.status === 'maintenance').length
     const vacant = beds.filter(b => b.status === 'available').length
-    const pendingApps = applications.filter(a => a.status === 'submitted' || a.status === 'under_review').length
+    const pendingApps = applications.filter(a => a.status === 'pending_approval' || a.status === 'submitted' || a.status === 'under_review').length
 
     const activeResidents = residents.filter(r => r.status === 'active')
     const totalRentDue = activeResidents.reduce((s, r) => s + r.monthly_rent, 0)
-    const currentMonth = new Date().toISOString().slice(0, 7)
+    const currentMonth = currentMonthIST()
     const totalPaid = payments.filter(p => p.period_month === currentMonth).reduce((s, p) => s + p.amount, 0)
 
     const roomMap = new Map(rooms.map(r => [r.id, r]))
@@ -683,7 +832,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   }, [beds, rooms, roomTypes, acRoomsState])
 
   const rentDueList = useMemo<RentDueView[]>(() => {
-    const currentMonth = new Date().toISOString().slice(0, 7)
+    const currentMonth = currentMonthIST()
     return residents.filter(r => r.status === 'active').map(r => {
       const paid = payments.filter(p => p.resident_id === r.id && p.period_month === currentMonth).reduce((s, p) => s + p.amount, 0)
       const storeCreditDues = sales
@@ -708,13 +857,9 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
   // ── Application actions ──
   const addApplication = useCallback(async (app: Omit<Application, 'id' | 'ref_no' | 'submitted_at' | 'status' | 'reviewed_by' | 'review_note'>): Promise<Application> => {
-    const appUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) 
-      ? crypto.randomUUID() 
-      : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-          const r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
-          return v.toString(16);
-        })
-    const refNo = `HST-2026-${String(Math.floor(1000 + Math.random() * 9000))}`
+    const appUuid = newId()
+    const year = todayIST().slice(0, 4)
+    const makeRefNo = () => `HST-${year}-${String(Math.floor(1000 + Math.random() * 9000))}`
 
     // Map room type ID to Supabase UUID if needed
     let supaRoomTypeId: string | null = null
@@ -733,17 +878,19 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     const newApp: Application = {
       ...app,
       id: appUuid,
-      ref_no: refNo,
+      ref_no: makeRefNo(),
       submitted_at: new Date().toISOString(),
       status: 'submitted',
       reviewed_by: null,
       review_note: null,
-      documents: app.documents || []
+      documents: (app.documents || []).map(d => ({ ...d, id: d.id || newId(), application_id: appUuid }))
     }
-    setApplications(prev => [newApp, ...prev])
 
     if (!DEMO_MODE) {
-      try {
+      // The application only counts as submitted once the hostel's database has it.
+      // If this fails the caller must tell the applicant, never show a reference number.
+      let lastError: { code?: string; message?: string } | null = null
+      for (let attempt = 0; attempt < 3; attempt++) {
         const { error } = await (supabase as any).from('applications').insert([{
           id: newApp.id,
           ref_no: newApp.ref_no,
@@ -764,54 +911,60 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
           status: 'submitted',
           submitted_at: newApp.submitted_at
         }])
-        if (error) {
-          console.error('[PublicAdmission] Supabase submission error:', error)
-        } else {
-          console.log('[PublicAdmission] Application recorded in Supabase cloud database:', newApp.ref_no)
+        lastError = error
+        if (!error) break
+        // 23505 = the random reference number is already taken: pick another and retry
+        if (error.code === '23505' && /ref_no/i.test(error.message || '')) {
+          newApp.ref_no = makeRefNo()
+          continue
         }
+        break
+      }
+      if (lastError) {
+        console.error('[PublicAdmission] Supabase submission error:', lastError)
+        throw new Error('The application could not be sent to the hostel. Please check your internet connection and try again.')
+      }
 
-        // Insert uploaded documents (photo, id_proof, certificate)
-        if (newApp.documents && newApp.documents.length > 0) {
-          for (const doc of newApp.documents) {
-            const docUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) 
-              ? crypto.randomUUID() 
-              : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-                  const r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
-                  return v.toString(16);
-                })
-            await (supabase as any).from('documents').insert([{
-              id: docUuid,
-              application_id: newApp.id,
-              kind: doc.kind,
-              storage_path: doc.storage_path,
-              verified: false
-            }]).catch((de: any) => console.warn('[PublicAdmission] Document insert warn:', de))
-          }
+      // Uploaded files (photo, ID proof, certificate). The application itself is already safe,
+      // so a failed upload is reported to staff as "not received" rather than failing the form.
+      for (const doc of newApp.documents || []) {
+        try {
+          const { error: docError } = await (supabase as any).from('documents').insert([{
+            id: doc.id,
+            application_id: newApp.id,
+            kind: doc.kind,
+            storage_path: doc.storage_path,
+            verified: false
+          }])
+          if (docError) console.warn('[PublicAdmission] Document upload failed:', doc.kind, docError.message)
+        } catch (docErr) {
+          console.warn('[PublicAdmission] Document upload failed:', doc.kind, docErr)
         }
-      } catch (err) {
-        console.error('[PublicAdmission] Network/database exception during submission:', err)
       }
     }
 
+    setApplications(prev => (prev.some(a => a.id === newApp.id) ? prev : [newApp, ...prev]))
     return newApp
   }, [])
 
   const refreshApplications = useCallback(async () => {
     if (DEMO_MODE) return
     try {
+      // File contents are fetched per application when opened (see loadApplicationDocuments)
       const { data, error } = await supabase
         .from('applications')
-        .select('*, documents(*)')
+        .select('*, documents(id, application_id, kind, verified)')
         .order('submitted_at', { ascending: false })
       if (!error && data) {
+        const remoteApps = data as unknown as Application[]
         setApplications(prev => {
           const map = new Map(prev.map(a => [a.id, a]))
-          data.forEach((app: any) => {
+          remoteApps.forEach((app) => {
             const existing = map.get(app.id)
             map.set(app.id, {
               ...existing,
               ...app,
-              documents: (app.documents && app.documents.length > 0) ? app.documents : (existing?.documents || [])
+              documents: mergeDocuments(existing?.documents, app.documents)
             })
           })
           return Array.from(map.values()).sort((a, b) => new Date(b.submitted_at).getTime() - new Date(a.submitted_at).getTime())
@@ -821,6 +974,20 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       console.error('[AdminDashboard] Failed to refresh applications:', err)
+    }
+  }, [])
+
+  const loadApplicationDocuments = useCallback(async (applicationId: string) => {
+    if (DEMO_MODE) return
+    try {
+      const { data, error } = await supabase.from('documents').select('*').eq('application_id', applicationId)
+      if (error || !data || data.length === 0) return
+      const remoteDocs = data as unknown as ApplicantDocument[]
+      setApplications(prev => prev.map(a => a.id === applicationId
+        ? { ...a, documents: mergeDocuments(a.documents, remoteDocs) }
+        : a))
+    } catch (err) {
+      console.warn('[Documents] Could not load documents for application', applicationId, err)
     }
   }, [])
 
@@ -859,10 +1026,20 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     advanceAccountId: string = 'ca-3'
   ) => {
     const app = applications.find(a => a.id === applicationId)
-    if (!app) return
+    if (!app) throw new Error('This application could not be found. Refresh and try again.')
 
     const bed = beds.find(b => b.id === bedId)
-    if (!bed) return
+    if (!bed) throw new Error('This bed no longer exists. Pick another bed.')
+    if (bed.status !== 'available') {
+      throw new Error(`Bed ${bed.bed_label} is ${bed.status} and cannot be allocated. Pick a vacant bed.`)
+    }
+    const alreadyAdmitted = residents.find(r => r.application_id === applicationId && (r.status === 'active' || r.status === 'notice'))
+    if (alreadyAdmitted) {
+      throw new Error(`${app.full_name} already holds a bed. Vacate that bed before allocating another.`)
+    }
+    if (!Number.isFinite(depositAmount) || depositAmount < 0) {
+      throw new Error('Advance amount cannot be negative.')
+    }
 
     const room = rooms.find(r => r.id === bed.room_id)
     const rt = roomTypes.find(t => t.id === room?.room_type_id)
@@ -881,12 +1058,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     const rentToCharge = monthlyRent || rt?.rent_per_head || 8000
 
     // Create resident
-    const residentUuid = (typeof crypto !== 'undefined' && crypto.randomUUID) 
-      ? crypto.randomUUID() 
-      : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
-          const r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
-          return v.toString(16);
-        })
+    const residentUuid = newId()
 
     const newResident: Resident = {
       id: residentUuid,
@@ -899,7 +1071,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       status: 'active',
       pin: autoPin,
       pin_active: true,
-      application: app,
+      application: { ...app, documents: [] },
       bed: { ...bed, status: 'occupied', room: room },
     }
 
@@ -929,7 +1101,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     if (advanceReceived && depositAmount > 0) {
       const targetAccId = advanceAccountId || 'ca-3'
       const advanceTxn: CashTransaction = {
-        id: `ct-adv-${Date.now()}`,
+        id: `ct-adv-${newId()}`,
         account_id: targetAccId,
         txn_date: checkInDate,
         direction: 'in',
@@ -974,7 +1146,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       }]).then().catch((e: any) => console.warn('[Supabase] resident insert:', e?.message))
       ;(supabase as any).from('applications').update({ status: 'approved', review_note: 'Approved and bed allocated' }).eq('id', applicationId).then().catch(() => {})
     }
-  }, [applications, beds, rooms, roomTypes, residents, cashAccounts])
+  }, [applications, beds, rooms, roomTypes, residents, cashAccounts, recordAttendanceMovement])
 
   // ── Checkout (frees Bed and moves Resident to Checked Out) ──
   const checkOutResident = useCallback((residentId: string, checkOutDate: string) => {
@@ -997,7 +1169,16 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   const vacateResident = useCallback((params: VacateResidentParams): { vacated: VacatedResident; receipt: CheckoutReceipt } => {
     const resident = residents.find(r => r.id === params.residentId)
     if (!resident) {
-      throw new Error(`Resident ${params.residentId} not found`)
+      throw new Error('This resident could not be found. Refresh and try again.')
+    }
+    if (resident.status !== 'active' && resident.status !== 'notice') {
+      throw new Error(`${resident.application?.full_name || 'This resident'} has already been checked out.`)
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(params.vacateDate || '')) {
+      throw new Error('Choose a valid checkout date.')
+    }
+    if (params.vacateDate < resident.check_in_date) {
+      throw new Error('The checkout date cannot be before the admission date.')
     }
 
     const settlementAmt = Math.abs(Number(params.settlementAmount) || 0)
@@ -1008,7 +1189,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       const targetAcc = cashAccounts.find(a => a.id === params.accountId)
       const currentBal = targetAcc?.balance || 0
       if (settlementAmt > currentBal) {
-        throw new Error(`Insufficient funds in ${targetAcc?.name || 'Account'} to process refund. Balance: ₹${currentBal}, Refund: ₹${settlementAmt}. Please top up the account first.`)
+        throw new Error(`Not enough money in ${targetAcc?.name || 'the selected account'} to pay this refund. Balance ${formatCurrency(currentBal)}, refund ${formatCurrency(settlementAmt)}. Top up the account or pay from another one.`)
       }
     }
 
@@ -1029,14 +1210,14 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     } : r))
 
     // 3. Generate sequential receipt number
-    const receiptSeq = (checkoutReceipts.length + 1).toString().padStart(4, '0')
-    const receiptNo = `CKR-2026-${receiptSeq}`
+    const receiptSeq = nextSequence(checkoutReceipts.map(r => r.receipt_no)).toString().padStart(4, '0')
+    const receiptNo = `CKR-${params.vacateDate.slice(0, 4)}-${receiptSeq}`
 
     const advanceStatus = params.advanceStatus || (isRefund ? 'Returned' : 'Adjusted')
 
     // 4. Create departure record
     const newDeparture: VacatedResident = {
-      id: `vac-${Date.now()}`,
+      id: `vac-${newId()}`,
       resident_id: resident.id,
       resident_name: residentName,
       room_no: roomNo,
@@ -1071,7 +1252,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
     // 5. Create Checkout Receipt record
     const newReceipt: CheckoutReceipt = {
-      id: `ckr-${Date.now()}`,
+      id: `ckr-${newId()}`,
       receipt_no: receiptNo,
       vacated_id: newDeparture.id,
       resident_id: resident.id,
@@ -1104,7 +1285,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       const note = `${residentName} - Checkout settlement`
 
       const newTxn: CashTransaction = {
-        id: `ct-vac-${Date.now()}`,
+        id: `ct-vac-${newId()}`,
         account_id: params.accountId,
         txn_date: params.vacateDate,
         direction,
@@ -1153,7 +1334,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     }
 
     return { vacated: newDeparture, receipt: newReceipt }
-  }, [residents, rooms, cashAccounts, checkoutReceipts])
+  }, [residents, rooms, cashAccounts, checkoutReceipts, recordAttendanceMovement])
 
   // ── PIN Reset ──
   const resetResidentPin = useCallback((residentId: string, newPin?: string): string => {
@@ -1187,10 +1368,14 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
   // ── Payments (influences Rent due, Rent Cash, UPI, Bank accounts & Reports) ──
   const addPayment = useCallback((payment: Omit<Payment, 'id' | 'receipt_no'>): Payment => {
+    requirePositiveAmount(payment.amount, 'Payment amount')
+    if (!residents.some(r => r.id === payment.resident_id)) {
+      throw new Error('Select the resident this payment is for.')
+    }
     const newPayment: Payment = {
       ...payment,
-      id: `pay-${Date.now()}`,
-      receipt_no: `RCT-${String(payments.length + 1).padStart(3, '0')}`,
+      id: `pay-${newId()}`,
+      receipt_no: `RCT-${String(nextSequence(payments.map(p => p.receipt_no))).padStart(3, '0')}`,
     }
     setPayments(prev => [newPayment, ...prev])
 
@@ -1199,7 +1384,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       // Rent Cash Account
       setCashAccounts(prev => prev.map(a => a.id === 'ca-3' ? { ...a, balance: (a.balance || 0) + payment.amount } : a))
       setCashTransactions(prev => [{
-        id: `ct-${Date.now()}`, account_id: 'ca-3', txn_date: payment.paid_on,
+        id: `ct-${newId()}`, account_id: 'ca-3', txn_date: payment.paid_on,
         direction: 'in' as const, amount: payment.amount, source: 'rent_payment' as const,
         source_id: newPayment.id, note: `Rent payment ${newPayment.receipt_no} (Cash)`, recorded_by: payment.received_by
       }, ...prev])
@@ -1207,7 +1392,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       // UPI Account
       setCashAccounts(prev => prev.map(a => a.id === 'ca-5' ? { ...a, balance: (a.balance || 0) + payment.amount } : a))
       setCashTransactions(prev => [{
-        id: `ct-${Date.now()}`, account_id: 'ca-5', txn_date: payment.paid_on,
+        id: `ct-${newId()}`, account_id: 'ca-5', txn_date: payment.paid_on,
         direction: 'in' as const, amount: payment.amount, source: 'rent_payment' as const,
         source_id: newPayment.id, note: `Rent payment ${newPayment.receipt_no} (UPI ${payment.reference || ''})`, recorded_by: payment.received_by
       }, ...prev])
@@ -1215,7 +1400,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       // Bank Account
       setCashAccounts(prev => prev.map(a => a.id === 'ca-4' ? { ...a, balance: (a.balance || 0) + payment.amount } : a))
       setCashTransactions(prev => [{
-        id: `ct-${Date.now()}`, account_id: 'ca-4', txn_date: payment.paid_on,
+        id: `ct-${newId()}`, account_id: 'ca-4', txn_date: payment.paid_on,
         direction: 'in' as const, amount: payment.amount, source: 'rent_payment' as const,
         source_id: newPayment.id, note: `Rent payment ${newPayment.receipt_no} (Bank Transfer ${payment.reference || ''})`, recorded_by: payment.received_by
       }, ...prev])
@@ -1226,7 +1411,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     }
 
     return newPayment
-  }, [payments.length])
+  }, [payments, residents])
 
   // ── Expenses (influences Petty Cash / Bank / UPI & Operating Expenses on Reports) ──
   const addExpense = useCallback((expense: Omit<Expense, 'id' | 'status' | 'approved_by'>): Expense => {
@@ -1243,14 +1428,15 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     const targetAccount = cashAccounts.find(a => a.id === targetAccId)
     const currentBalance = targetAccount?.balance || 0
 
+    requirePositiveAmount(expense.amount, 'Expense amount')
     // C6: Overdraft check - prevent account from going below ₹0
     if (expense.amount > currentBalance) {
-      throw new Error(`Insufficient funds in ${targetAccount?.name || 'Account'}. Current balance: ₹${currentBalance}, required: ₹${expense.amount}.`)
+      throw new Error(`Not enough money in ${targetAccount?.name || 'the selected account'}. Balance ${formatCurrency(currentBalance)}, needed ${formatCurrency(expense.amount)}. Top up the account first or pay from another one.`)
     }
 
     const newExpense: Expense = {
       ...expense,
-      id: `exp-${Date.now()}`,
+      id: `exp-${newId()}`,
       status: 'approved', // M13: Immediately approved & debited without pending approval step
       approved_by: 'system',
     }
@@ -1259,7 +1445,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     // Debit target account immediately
     setCashAccounts(prev => prev.map(a => a.id === targetAccId ? { ...a, balance: (a.balance || 0) - expense.amount } : a))
     setCashTransactions(prev => [{
-      id: `ct-${Date.now()}`, account_id: targetAccId, txn_date: expense.expense_date,
+      id: `ct-${newId()}`, account_id: targetAccId, txn_date: expense.expense_date,
       direction: 'out' as const, amount: expense.amount, source: 'expense' as const,
       source_id: newExpense.id, note: expense.description, recorded_by: expense.recorded_by
     }, ...prev])
@@ -1285,12 +1471,17 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     const target = cashAccounts.find(a => a.id === targetAccountId)
     const source = sourceAccountId ? cashAccounts.find(a => a.id === sourceAccountId) : null
 
+    requirePositiveAmount(amount, 'Amount')
+    if (!target) throw new Error('Choose the account to add money to.')
+    if (sourceAccountId && !source) throw new Error('The account to transfer from could not be found.')
+    if (source && source.id === target.id) throw new Error('Choose two different accounts for a transfer.')
+
     // If source account specified, ensure no overdraft on source account
     if (source && (source.balance || 0) < amount) {
-      throw new Error(`Insufficient funds in ${source.name} (Balance: ₹${source.balance || 0}) to transfer ₹${amount}.`)
+      throw new Error(`Not enough money in ${source.name} (balance ${formatCurrency(source.balance || 0)}) to transfer ${formatCurrency(amount)}.`)
     }
 
-    const today = new Date().toISOString().split('T')[0]
+    const today = todayIST()
     const txns: CashTransaction[] = []
 
     // Debit source account if provided
@@ -1302,7 +1493,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       }))
 
       const debitTxn: CashTransaction = {
-        id: `ct-transfer-out-${Date.now()}`,
+        id: `ct-transfer-out-${newId()}`,
         account_id: source.id,
         txn_date: today,
         direction: 'out' as const,
@@ -1319,7 +1510,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
     // Credit target account
     const creditTxn: CashTransaction = {
-      id: `ct-topup-in-${Date.now()}`,
+      id: `ct-topup-in-${newId()}`,
       account_id: targetAccountId,
       txn_date: today,
       direction: 'in' as const,
@@ -1344,16 +1535,20 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
   const recordCashCount = useCallback((accountId: string, countedAmount: number, note?: string) => {
     const account = cashAccounts.find(a => a.id === accountId)
-    const systemBalance = account?.balance || 0
+    if (!account) throw new Error('Choose the account you counted.')
+    if (!Number.isFinite(countedAmount) || countedAmount < 0) {
+      throw new Error('Counted amount cannot be negative.')
+    }
+    const systemBalance = account.balance || 0
     const difference = countedAmount - systemBalance
 
     setCashAccounts(prev => prev.map(a => a.id === accountId ? { ...a, balance: countedAmount } : a))
 
     if (difference !== 0) {
       setCashTransactions(prev => [{
-        id: `ct-${Date.now()}`, account_id: accountId, txn_date: new Date().toISOString().split('T')[0],
+        id: `ct-${newId()}`, account_id: accountId, txn_date: todayIST(),
         direction: difference > 0 ? 'in' as const : 'out' as const, amount: Math.abs(difference), source: 'adjustment' as const,
-        source_id: null, note: note || `Cash count discrepancy: ${difference > 0 ? '+' : ''}${difference}`, recorded_by: 'demo-admin-1'
+        source_id: null, note: `Cash count ${difference > 0 ? 'surplus' : 'shortage'} of ${formatCurrency(Math.abs(difference))}${note ? ` — ${note}` : ''}`, recorded_by: 'Staff User'
       }, ...prev])
     }
   }, [cashAccounts])
@@ -1361,7 +1556,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   // L14: Simple vendor management
   const addVendor = useCallback((vendorData: { name: string; phone?: string }): Vendor => {
     const newV: Vendor = {
-      id: `ven-${Date.now()}`,
+      id: `ven-${newId()}`,
       name: vendorData.name,
       phone: vendorData.phone || null,
       default_category_id: null,
@@ -1395,12 +1590,27 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     paymentMode: SalePaymentMode,
     residentId?: string | null
   ): Sale => {
+    if (items.length === 0) throw new Error('Add at least one item to the order.')
+    for (const item of items) {
+      const product = products.find(p => p.id === item.productId)
+      if (!product) throw new Error('One of the items is no longer in the catalogue. Remove it and try again.')
+      if (!Number.isInteger(item.qty) || item.qty < 1) throw new Error(`Enter a whole quantity for ${product.name}.`)
+      if (!Number.isFinite(item.unitPrice) || item.unitPrice < 0) throw new Error(`Price for ${product.name} is not valid.`)
+      if (item.qty > (product.stock_on_hand || 0)) {
+        throw new Error(`Only ${product.stock_on_hand || 0} ${product.name} in stock, but ${item.qty} were billed.`)
+      }
+    }
+    if (paymentMode === 'on_account') {
+      const resident = residents.find(r => r.id === residentId && (r.status === 'active' || r.status === 'notice'))
+      if (!resident) throw new Error('Choose a current resident to bill this order to her account.')
+    }
+
     const saleId = `sale-${Date.now()}`
-    const saleDate = new Date().toISOString().split('T')[0]
+    const saleDate = todayIST()
     const saleItems: SaleItem[] = items.map((item, i) => {
       const product = products.find(p => p.id === item.productId)
       return {
-        id: `si-${Date.now()}-${i}`,
+        id: `si-${newId()}`,
         sale_id: saleId,
         product_id: item.productId,
         qty: item.qty,
@@ -1435,7 +1645,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
     // Record stock movements
     const movements: StockMovement[] = items.map((item, i) => ({
-      id: `sm-${Date.now()}-${i}`,
+      id: `sm-${newId()}`,
       product_id: item.productId,
       date: saleDate,
       type: 'sale' as StockMovementType,
@@ -1449,7 +1659,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       // Store Counter Account
       setCashAccounts(prev => prev.map(a => a.id === 'ca-2' ? { ...a, balance: (a.balance || 0) + total } : a))
       setCashTransactions(prev => [{
-        id: `ct-${Date.now()}`, account_id: 'ca-2', txn_date: saleDate,
+        id: `ct-${newId()}`, account_id: 'ca-2', txn_date: saleDate,
         direction: 'in' as const, amount: total, source: 'store_sale' as const,
         source_id: saleId, note: `Store sale #${saleId.slice(-6)} (Cash)`, recorded_by: 'demo-store-1'
       }, ...prev])
@@ -1457,7 +1667,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       // UPI Account
       setCashAccounts(prev => prev.map(a => a.id === 'ca-5' ? { ...a, balance: (a.balance || 0) + total } : a))
       setCashTransactions(prev => [{
-        id: `ct-${Date.now()}`, account_id: 'ca-5', txn_date: saleDate,
+        id: `ct-${newId()}`, account_id: 'ca-5', txn_date: saleDate,
         direction: 'in' as const, amount: total, source: 'store_sale' as const,
         source_id: saleId, note: `Store sale #${saleId.slice(-6)} (UPI)`, recorded_by: 'demo-store-1'
       }, ...prev])
@@ -1468,10 +1678,21 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     }
 
     return sale
-  }, [products])
+  }, [products, residents])
 
   // ── Store: Purchases (Increments stock, debits cash/bank) ──
-  const recordPurchase = useCallback((vendorId: string | null, invoiceNo: string, paidFrom: string, items: { productId: string; qty: number; unitCost: number }[]): StockPurchase => {
+  const recordPurchase = useCallback((
+    vendorId: string | null,
+    invoiceNo: string,
+    paidFrom: string,
+    items: { productId: string; qty: number; unitCost: number }[],
+    purchasedOn?: string
+  ): StockPurchase => {
+    if (items.length === 0) throw new Error('Add at least one item to the purchase.')
+    for (const item of items) {
+      if (!Number.isInteger(item.qty) || item.qty < 1) throw new Error('Each quantity must be a whole number of 1 or more.')
+      if (!Number.isFinite(item.unitCost) || item.unitCost < 0) throw new Error('Each cost must be ₹0 or more.')
+    }
     const total = items.reduce((s, i) => s + i.qty * i.unitCost, 0)
 
     // C6: Overdraft check on purchase
@@ -1488,14 +1709,15 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     const currentBalance = targetAccount?.balance || 0
 
     if (total > currentBalance) {
-      throw new Error(`Insufficient funds in ${targetAccount?.name || 'Account'} to record purchase. Balance: ₹${currentBalance}, required: ₹${total}.`)
+      throw new Error(`Not enough money in ${targetAccount?.name || 'the selected account'} for this purchase. Balance ${formatCurrency(currentBalance)}, needed ${formatCurrency(total)}. Top up the account first or pay from another one.`)
     }
 
+    const today = todayIST()
     const purchaseId = `sp-${Date.now()}`
-    const purchaseDate = new Date().toISOString().split('T')[0]
+    const purchaseDate = purchasedOn && /^\d{4}-\d{2}-\d{2}$/.test(purchasedOn) && purchasedOn <= today ? purchasedOn : today
 
     const purchaseItems: StockPurchaseItem[] = items.map((item, i) => ({
-      id: `spi-${Date.now()}-${i}`,
+      id: `spi-${newId()}`,
       purchase_id: purchaseId,
       product_id: item.productId,
       qty: item.qty,
@@ -1522,7 +1744,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
     // Record stock movements
     const movements: StockMovement[] = items.map((item, i) => ({
-      id: `sm-${Date.now()}-${i}`,
+      id: `sm-${newId()}`,
       product_id: item.productId,
       date: purchaseDate,
       type: 'purchase' as StockMovementType,
@@ -1531,30 +1753,26 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     }))
     setStockMovements(prev => [...movements, ...prev])
 
-    // Debit account based on paidFrom
-    if (paidFrom === 'petty_cash') {
-      setCashAccounts(prev => prev.map(a => a.id === 'ca-1' ? { ...a, balance: (a.balance || 0) - total } : a))
+    // Debit whichever account paid (cash, counter, bank or UPI)
+    if (total > 0) {
+      setCashAccounts(prev => prev.map(acc => acc.id === targetAccId ? { ...acc, balance: (acc.balance || 0) - total } : acc))
       setCashTransactions(prev => [{
-        id: `ct-${Date.now()}`, account_id: 'ca-1', txn_date: purchaseDate,
+        id: `ct-${newId()}`, account_id: targetAccId, txn_date: purchaseDate,
         direction: 'out' as const, amount: total, source: 'expense' as const,
-        source_id: purchaseId, note: `Stock purchase #${invoiceNo || purchaseId.slice(-6)}`, recorded_by: 'demo-admin-1'
-      }, ...prev])
-    } else if (paidFrom === 'bank') {
-      setCashAccounts(prev => prev.map(a => a.id === 'ca-4' ? { ...a, balance: (a.balance || 0) - total } : a))
-      setCashTransactions(prev => [{
-        id: `ct-${Date.now()}`, account_id: 'ca-4', txn_date: purchaseDate,
-        direction: 'out' as const, amount: total, source: 'expense' as const,
-        source_id: purchaseId, note: `Stock purchase #${invoiceNo || purchaseId.slice(-6)} (Bank)`, recorded_by: 'demo-admin-1'
+        source_id: purchaseId, note: `Stock purchase ${invoiceNo ? `#${invoiceNo}` : `#${purchaseId.slice(-6)}`}`, recorded_by: 'Staff User'
       }, ...prev])
     }
 
     return purchase
-  }, [products])
+  }, [products, cashAccounts, vendors])
 
   // ── Store: Physical Count (Stock Adjustment) ──
   const recordStockAdjustment = useCallback((productId: string, countedQty: number, reason: string) => {
     const product = products.find(p => p.id === productId)
-    if (!product) return
+    if (!product) throw new Error('Choose a product.')
+    if (!Number.isInteger(countedQty) || countedQty < 0) {
+      throw new Error('Counted quantity must be a whole number of 0 or more.')
+    }
     const systemQty = product.stock_on_hand || 0
     const difference = countedQty - systemQty
 
@@ -1562,9 +1780,9 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
     if (difference !== 0) {
       setStockMovements(prev => [{
-        id: `sm-${Date.now()}`,
+        id: `sm-${newId()}`,
         product_id: productId,
-        date: new Date().toISOString().split('T')[0],
+        date: todayIST(),
         type: 'adjustment' as StockMovementType,
         qty: difference,
         ref_id: null,
@@ -1572,8 +1790,8 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     }
 
     setStockCounts(prev => [{
-      id: `sc-${Date.now()}`,
-      count_date: new Date().toISOString().split('T')[0],
+      id: `sc-${newId()}`,
+      count_date: todayIST(),
       product_id: productId,
       counted_qty: countedQty,
       system_qty: systemQty,
@@ -1584,17 +1802,35 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
   // ── Store: Damage / Expiry ──
   const recordDamageExpiry = useCallback((productId: string, qty: number, type: 'damage' | 'expiry', reason: string) => {
+    const product = products.find(p => p.id === productId)
+    if (!product) throw new Error('Choose a product.')
+    if (!Number.isInteger(qty) || qty < 1) throw new Error('Quantity must be a whole number of 1 or more.')
+    const onHand = product.stock_on_hand || 0
+    if (qty > onHand) throw new Error(`Only ${onHand} ${product.name} in stock; cannot write off ${qty}.`)
+
+    const today = todayIST()
     setProducts(prev => prev.map(p => p.id === productId ? { ...p, stock_on_hand: Math.max(0, (p.stock_on_hand || 0) - qty) } : p))
 
     setStockMovements(prev => [{
-      id: `sm-${Date.now()}`,
+      id: `sm-${newId()}`,
       product_id: productId,
-      date: new Date().toISOString().split('T')[0],
+      date: today,
       type: type as StockMovementType,
       qty: -qty,
       ref_id: null,
     }, ...prev])
-  }, [])
+
+    // Keep the reason with the stock audit trail
+    setStockCounts(prev => [{
+      id: `sc-${newId()}`,
+      count_date: today,
+      product_id: productId,
+      counted_qty: onHand - qty,
+      system_qty: onHand,
+      difference: -qty,
+      reason: `${type === 'damage' ? 'Damaged' : 'Expired'}: ${reason}`,
+    }, ...prev])
+  }, [products])
 
   // ── Settings: Room Types ──
   const updateRoomType = useCallback((id: string, changes: Partial<RoomType>) => {
@@ -1635,8 +1871,12 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   }, [roomTypes])
 
   const addBedToRoom = useCallback((roomId: string) => {
-    const roomBeds = beds.filter(b => b.room_id === roomId)
-    const nextLabel = String.fromCharCode(65 + roomBeds.length) // A, B, C, D, E...
+    const usedLabels = new Set(beds.filter(b => b.room_id === roomId).map(b => b.bed_label))
+    let nextLabel = 'A'
+    for (let i = 0; i < 26; i++) {
+      nextLabel = String.fromCharCode(65 + i)
+      if (!usedLabels.has(nextLabel)) break
+    }
     const room = rooms.find(r => r.id === roomId)
     const roomNo = room?.room_no || roomId.replace('room-', '')
     const newBed: Bed = {
@@ -1650,7 +1890,10 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
   const removeBedFromRoom = useCallback((bedId: string) => {
     const bed = beds.find(b => b.id === bedId)
-    if (!bed || bed.status === 'occupied') return
+    if (!bed) return
+    if (bed.status !== 'available') {
+      throw new Error(`Bed ${bed.bed_label} is ${bed.status}. Only a vacant bed can be removed.`)
+    }
     setBeds(prev => prev.filter(b => b.id !== bedId))
   }, [beds])
 
@@ -1669,6 +1912,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   return (
     <DemoDataContext.Provider value={{
       isDemoMode: DEMO_MODE,
+      storageError,
       roomTypes,
       flats,
       rooms,
@@ -1701,6 +1945,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       rentDueList,
       addApplication,
       refreshApplications,
+      loadApplicationDocuments,
       updateApplicationStatus,
       updateApplicationDetails,
       allocateBed,

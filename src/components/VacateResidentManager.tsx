@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useDemoData } from '@/contexts/DemoDataContext'
 import { useAuth } from '@/contexts/AuthContext'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
@@ -8,7 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
 import { Dialog, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/toast'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { formatCurrency, formatDate, formatMonth, todayIST } from '@/lib/utils'
 import { CheckoutReceiptModal } from '@/components/CheckoutReceiptModal'
 import type { VacatedResident, SettlementType, RentBreakdownItem, DeductionItem, CheckoutReceipt } from '@/types/database'
 import {
@@ -32,13 +33,11 @@ const PRESET_DEDUCTIONS = [
   { label: 'Room Deep Clean', amount: 500 },
   { label: 'Lost Key / Lock Replacement', amount: 300 },
   { label: 'Wall Paint / Patch Damage', amount: 1000 },
-  { label: 'Store / Canteen Unpaid Dues', amount: 450 },
 ]
 
 export function VacateResidentManager() {
   const {
     residents,
-    rentDueList,
     payments,
     sales,
     cashAccounts,
@@ -58,7 +57,10 @@ export function VacateResidentManager() {
 
   // Form State
   const [selectedResidentId, setSelectedResidentId] = useState<string>('')
-  const [vacateDate, setVacateDate] = useState<string>(() => new Date().toISOString().slice(0, 10))
+  const [vacateDate, setVacateDate] = useState<string>(() => todayIST())
+  const [searchParams, setSearchParams] = useSearchParams()
+  // Months the warden has marked as already paid outside this system (e.g. before it was in use)
+  const [settledOutsideMonths, setSettledOutsideMonths] = useState<Set<string>>(() => new Set())
   const [reason, setReason] = useState<string>(VACATE_REASONS[0])
   const [customReason, setCustomReason] = useState<string>('')
   const [notes, setNotes] = useState<string>('')
@@ -89,11 +91,6 @@ export function VacateResidentManager() {
     return activeResidents.find(r => r.id === selectedResidentId)
   }, [activeResidents, selectedResidentId])
 
-  const residentDueInfo = useMemo(() => {
-    if (!selectedResidentId) return null
-    return rentDueList.find(d => d.resident_id === selectedResidentId)
-  }, [selectedResidentId, rentDueList])
-
   const residentStoreDues = useMemo(() => {
     if (!selectedResidentId) return 0
     return sales
@@ -101,105 +98,124 @@ export function VacateResidentManager() {
       .reduce((s, sale) => s + sale.total, 0)
   }, [selectedResidentId, sales])
 
-  // Automatically add unpaid store dues to deductions if present
+  // Opened from a resident's profile or the bed board with ?resident=<id>: preselect her
   useEffect(() => {
-    if (selectedResidentId && residentStoreDues > 0) {
-      setDeductionsList(prev => {
-        if (prev.some(d => d.description.includes('Store / Canteen'))) return prev
-        return [
-          ...prev,
-          {
-            id: `store-due-${selectedResidentId}`,
-            description: 'Store / Canteen Unpaid Credit Dues',
-            amount: residentStoreDues
-          }
-        ]
-      })
+    const requested = searchParams.get('resident')
+    if (requested && activeResidents.some(r => r.id === requested)) {
+      setSelectedResidentId(requested)
     }
-  }, [selectedResidentId, residentStoreDues])
+  }, [searchParams, activeResidents])
+
+  // Everything on the form belongs to one resident. Start clean whenever a different one is picked,
+  // so one resident's deductions, notes or reference can never be charged to the next.
+  useEffect(() => {
+    setDeductionsList(
+      selectedResidentId && residentStoreDues > 0
+        ? [{ id: `store-due-${selectedResidentId}`, description: 'Store account dues (unpaid purchases)', amount: residentStoreDues }]
+        : []
+    )
+    setSettledOutsideMonths(new Set())
+    setNotes('')
+    setCustomReason('')
+    setPaymentReference('')
+    setReason(VACATE_REASONS[0])
+    setVacateDate(todayIST())
+    setLocalRentRule(checkoutRentRule)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedResidentId])
+
+  // The ledger that pays or receives the money follows the payment mode
+  useEffect(() => {
+    setSelectedAccountId(paymentMode === 'cash' ? 'ca-3' : paymentMode === 'UPI' ? 'ca-5' : 'ca-4')
+  }, [paymentMode])
 
   // Advance security deposit held at admission
   const depositHeld = selectedResident?.deposit_amount || 0
   const monthlyRent = selectedResident?.monthly_rent || 0
 
-  // ── Automatic Rent Calculation Breakdown ──
+  const today = todayIST()
+  const dateError = !selectedResident
+    ? ''
+    : !/^\d{4}-\d{2}-\d{2}$/.test(vacateDate)
+      ? 'Choose the checkout date.'
+      : vacateDate < selectedResident.check_in_date
+        ? `Checkout cannot be before the admission date (${formatDate(selectedResident.check_in_date)}).`
+        : vacateDate > today
+          ? 'Checkout date cannot be in the future.'
+          : ''
+
+  // ── Rent ledger: one row per month from admission to checkout ──
+  // Every earlier month is charged in full; the checkout month follows the rent rule
+  // (pro-rata for the days stayed, or the full month). Each row is compared with the payments
+  // recorded for that month, so unpaid months are deducted and advance payments are credited.
   const rentBreakdown = useMemo<RentBreakdownItem[]>(() => {
-    if (!selectedResident) return []
+    if (!selectedResident || dateError) return []
 
-    const vDate = new Date(vacateDate)
-    const vacYear = vDate.getFullYear()
-    const vacMonth = vDate.getMonth() // 0-based
-    const vacDay = vDate.getDate()
-
-    const monthNames = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
-    ]
-
-    const items: RentBreakdownItem[] = []
-
-    // 1. Previous Months Unpaid Rent (from resident due balance if any, minus current month share)
-    const generalBalance = residentDueInfo ? Math.max(0, residentDueInfo.balance) : 0
-
-    // Current month calculation
-    const daysInCurrentMonth = new Date(vacYear, vacMonth + 1, 0).getDate()
-    
-    // C4: Count from max(admission date, 1st of month) to checkout date, inclusive
-    const firstOfMonthStr = `${vacYear}-${(vacMonth + 1).toString().padStart(2, '0')}-01`
-    const admDateStr = selectedResident.check_in_date || firstOfMonthStr
-    const effectiveStartDateStr = admDateStr > firstOfMonthStr ? admDateStr : firstOfMonthStr
-    
-    const startDay = new Date(effectiveStartDateStr).getDate()
-    const daysStayed = Math.max(1, Math.min(daysInCurrentMonth, vacDay - startDay + 1))
-
-    let currentMonthRentDue = monthlyRent
-    let currentMonthLabel = `${monthNames[vacMonth]} ${vacYear}`
-
-    if (localRentRule === 'per_day') {
-      const dailyRate = monthlyRent / daysInCurrentMonth
-      currentMonthRentDue = Math.round(dailyRate * daysStayed)
-      currentMonthLabel = `${monthNames[vacMonth]} ${vacYear} (${daysStayed} days pro-rata)`
-    } else {
-      currentMonthLabel = `${monthNames[vacMonth]} ${vacYear} (Full Month)`
-    }
-
-    const currentMonthKey = `${vacYear}-${(vacMonth + 1).toString().padStart(2, '0')}`
+    const checkIn = selectedResident.check_in_date
+    const [inYear, inMonth, inDay] = checkIn.split('-').map(Number)
+    const [outYear, outMonth, outDay] = vacateDate.split('-').map(Number)
+    const lastKey = vacateDate.slice(0, 7)
     const residentPayments = payments.filter(p => p.resident_id === selectedResident.id)
-    const paidForCurrentMonth = residentPayments
-      .filter(p => p.period_month === currentMonthKey)
+    const paidFor = (key: string) => residentPayments
+      .filter(p => p.period_month === key)
       .reduce((sum, p) => sum + p.amount, 0)
 
-    const currentMonthBalance = Math.max(0, currentMonthRentDue - paidForCurrentMonth)
-    const currentMonthExcessPaid = Math.max(0, paidForCurrentMonth - currentMonthRentDue)
+    const items: RentBreakdownItem[] = []
+    let year = inYear
+    let month = inMonth
+    // Guard against a bad admission date producing an endless ledger
+    for (let i = 0; i < 240; i++) {
+      const key = `${year}-${String(month).padStart(2, '0')}`
+      if (key > lastKey) break
+      const isLast = key === lastKey
+      const paid = paidFor(key)
+      let due = monthlyRent
+      let label = formatMonth(key)
+      let daysStayed: number | undefined
+      let totalDays: number | undefined
 
-    // If previous dues exist, represent prior month balance
-    const priorDues = Math.max(0, generalBalance - monthlyRent)
-    if (priorDues > 0) {
-      const prevMonthIdx = vacMonth === 0 ? 11 : vacMonth - 1
-      const prevYear = vacMonth === 0 ? vacYear - 1 : vacYear
+      if (isLast) {
+        totalDays = new Date(Date.UTC(outYear, outMonth, 0)).getUTCDate()
+        const startDay = year === inYear && month === inMonth ? inDay : 1
+        daysStayed = Math.max(1, Math.min(totalDays, outDay - startDay + 1))
+        if (localRentRule === 'per_day') {
+          due = Math.round((monthlyRent / totalDays) * daysStayed)
+          label = `${label} (${daysStayed} of ${totalDays} days)`
+        } else {
+          label = `${label} (full month)`
+        }
+      }
+
+      const settledOutside = settledOutsideMonths.has(key)
       items.push({
-        month: `${prevYear}-${(prevMonthIdx + 1).toString().padStart(2, '0')}`,
-        label: `${monthNames[prevMonthIdx]} ${prevYear} (Prior Balance)`,
-        rent_due: priorDues,
-        amount_paid: 0,
-        balance: priorDues
+        month: key,
+        label: settledOutside ? `${label} — paid earlier, not in system` : label,
+        rent_due: settledOutside ? Math.min(due, paid) : due,
+        amount_paid: paid,
+        balance: settledOutside ? 0 : Math.max(0, due - paid),
+        is_current_month: isLast,
+        days_stayed: daysStayed,
+        total_days: totalDays,
+      })
+
+      month += 1
+      if (month > 12) { month = 1; year += 1 }
+    }
+
+    // Rent already paid for months after checkout is money owed back to the resident
+    const laterMonths = Array.from(new Set(residentPayments.map(p => p.period_month).filter(k => k > lastKey))).sort()
+    for (const key of laterMonths) {
+      items.push({
+        month: key,
+        label: `${formatMonth(key)} (paid in advance)`,
+        rent_due: 0,
+        amount_paid: paidFor(key),
+        balance: 0,
       })
     }
 
-    // Current month item
-    items.push({
-      month: currentMonthKey,
-      label: currentMonthLabel,
-      rent_due: currentMonthRentDue,
-      amount_paid: paidForCurrentMonth,
-      balance: currentMonthBalance,
-      is_current_month: true,
-      days_stayed: daysStayed,
-      total_days: daysInCurrentMonth
-    })
-
     return items
-  }, [selectedResident, vacateDate, localRentRule, residentDueInfo, monthlyRent, payments])
+  }, [selectedResident, vacateDate, dateError, localRentRule, monthlyRent, payments, settledOutsideMonths])
 
   const totalRentDue = useMemo(() => {
     return rentBreakdown.reduce((sum, item) => sum + item.balance, 0)
@@ -233,6 +249,10 @@ export function VacateResidentManager() {
       return
     }
     const newId = `ded-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`
+    if (amt > 1000000) {
+      addToast({ type: 'error', title: 'Amount looks too large', description: 'Check for an extra zero.' })
+      return
+    }
     setDeductionsList(prev => [...prev, { id: newId, description: newDeductionDesc.trim(), amount: amt }])
     setNewDeductionDesc('')
     setNewDeductionAmt('')
@@ -290,11 +310,18 @@ export function VacateResidentManager() {
 
   // Permission Check
   // Staff with Accounts permission or Admin can confirm checkout refunds and collections
-  const userRole = profile?.role || 'admin'
-  const canSettleCheckout = userRole === 'admin' || userRole === 'staff'
+  const canSettleCheckout = profile?.role === 'admin' || profile?.role === 'staff'
 
   const handleExecuteVacate = async () => {
-    if (!selectedResident) return
+    if (!selectedResident || isSubmitting) return
+    if (dateError) {
+      addToast({ type: 'error', title: 'Check the checkout date', description: dateError })
+      return
+    }
+    if (settlementType !== 'settled' && paymentMode !== 'cash' && !paymentReference.trim()) {
+      addToast({ type: 'error', title: 'Reference number needed', description: 'Enter the UPI / bank transaction reference for this settlement.' })
+      return
+    }
     if (!canSettleCheckout) {
       addToast({ type: 'error', title: 'Permission denied', description: 'You do not have accounts permission to process checkout settlements' })
       return
@@ -309,7 +336,7 @@ export function VacateResidentManager() {
         residentId: selectedResident.id,
         vacateDate,
         reason: effectiveReason,
-        notes: notes.trim() || undefined,
+        notes: [notes.trim(), paymentReference.trim() ? `Ref: ${paymentReference.trim()}` : ''].filter(Boolean).join(' · ') || undefined,
         pendingDues: totalRentDue,
         depositAmount: depositHeld,
         deductions: totalOtherDeductions,
@@ -331,17 +358,15 @@ export function VacateResidentManager() {
 
       setIsConfirmOpen(false)
       setSelectedResidentId('')
-      setNotes('')
-      setCustomReason('')
-      setDeductionsList([])
+      if (searchParams.get('resident')) setSearchParams({ tab: 'vacate' }, { replace: true })
 
       // Immediately show the official Checkout Receipt
       if (result?.receipt) {
         setActiveReceipt(result.receipt)
         setIsReceiptModalOpen(true)
       }
-    } catch (err: any) {
-      addToast({ type: 'error', title: 'Checkout failed', description: err?.message || 'Failed to process checkout settlement' })
+    } catch (err) {
+      addToast({ type: 'error', title: 'Checkout not completed', description: err instanceof Error ? err.message : 'Please try again.' })
     } finally {
       setIsSubmitting(false)
     }
@@ -356,32 +381,31 @@ export function VacateResidentManager() {
             <div>
               <CardTitle className="text-base sm:text-lg flex items-center gap-2">
                 <UserMinus className="h-5 w-5 text-rose-600" />
-                Vacate Resident & Advance Settlement
+                Check out a resident
               </CardTitle>
               <CardDescription className="text-xs">
-                Part 3 Checkout workflow: automatically reconcile security deposit, rent dues, and room deductions into Cash Book.
+                Settles her advance against unpaid rent and deductions, frees the bed and prints a receipt.
               </CardDescription>
             </div>
-            {/* Rent rule setting indicator & toggle */}
-            <div className="flex items-center gap-2 bg-background border px-3 py-1.5 rounded-lg text-xs">
-              <Settings className="h-3.5 w-3.5 text-muted-foreground" />
-              <span className="text-muted-foreground">Checkout Rent Rule:</span>
-              <button
-                type="button"
-                onClick={() => {
-                  const nextRule = localRentRule === 'per_day' ? 'full_month' : 'per_day'
-                  setLocalRentRule(nextRule)
-                  setCheckoutRentRule(nextRule)
-                  addToast({
-                    type: 'info',
-                    title: 'Rent rule updated',
-                    description: `Checkout rent rule updated to: ${nextRule === 'per_day' ? 'Per-day pro-rata' : 'Full month'}`
-                  })
-                }}
-                className="font-semibold text-primary underline hover:text-primary/80 transition-colors"
-              >
-                {localRentRule === 'per_day' ? 'Per-Day Pro-Rata (Stayed)' : 'Full Month Rent'}
-              </button>
+            {/* Rent rule for this checkout (the hostel-wide default is in Settings) */}
+            <div className="flex items-center gap-1 rounded-lg border bg-background p-1 text-xs" role="radiogroup" aria-label="Rent for the checkout month">
+              {([
+                { value: 'per_day', label: 'Days stayed' },
+                { value: 'full_month', label: 'Full month' },
+              ] as const).map(option => (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={localRentRule === option.value}
+                  onClick={() => setLocalRentRule(option.value)}
+                  className={`min-h-[36px] rounded-md px-3 font-medium transition-colors ${
+                    localRentRule === option.value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
           </div>
         </CardHeader>
@@ -390,43 +414,52 @@ export function VacateResidentManager() {
           {/* Step 1: Resident & Vacate Details */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-muted-foreground">
-                Select Active Resident <span className="text-rose-500">*</span>
+              <label htmlFor="vacate-resident" className="text-xs font-semibold text-muted-foreground">
+                Resident
               </label>
               <select
+                id="vacate-resident"
                 value={selectedResidentId}
                 onChange={e => setSelectedResidentId(e.target.value)}
-                className="w-full h-9 rounded-md border border-input bg-background px-3 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="w-full h-11 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <option value="">-- Choose Resident to Check Out --</option>
-                {activeResidents.map(r => (
-                  <option key={r.id} value={r.id}>
-                    {r.application?.full_name} · Room {r.bed?.room?.room_no || '—'} (Bed {r.bed?.bed_label || 'A'}) · {formatCurrency(r.monthly_rent)}/mo
-                  </option>
-                ))}
+                <option value="">Choose resident…</option>
+                {[...activeResidents]
+                  .sort((a, b) => (a.application?.full_name || '').localeCompare(b.application?.full_name || ''))
+                  .map(r => (
+                    <option key={r.id} value={r.id}>
+                      {r.application?.full_name} · Room {r.bed?.room?.room_no || '—'} ({r.bed?.bed_label || 'A'})
+                    </option>
+                  ))}
               </select>
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-muted-foreground">
-                Vacate / Checkout Date <span className="text-rose-500">*</span>
+              <label htmlFor="vacate-date" className="text-xs font-semibold text-muted-foreground">
+                Checkout date
               </label>
               <Input
+                id="vacate-date"
                 type="date"
                 value={vacateDate}
+                min={selectedResident?.check_in_date}
+                max={today}
                 onChange={e => setVacateDate(e.target.value)}
-                className="h-9 text-xs"
+                aria-invalid={!!dateError}
+                className="h-11 text-sm"
               />
+              {dateError && <p className="text-xs text-destructive" role="alert">{dateError}</p>}
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-muted-foreground">
-                Departure Reason
+              <label htmlFor="vacate-reason" className="text-xs font-semibold text-muted-foreground">
+                Reason for leaving
               </label>
               <select
+                id="vacate-reason"
                 value={reason}
                 onChange={e => setReason(e.target.value)}
-                className="w-full h-9 rounded-md border border-input bg-background px-3 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="w-full h-11 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {VACATE_REASONS.map(r => (
                   <option key={r} value={r}>{r}</option>
@@ -461,11 +494,6 @@ export function VacateResidentManager() {
                       <Badge variant="outline" className="text-[10px] uppercase font-mono">
                         {selectedResident.status}
                       </Badge>
-                      {selectedResident.pin && (
-                        <Badge variant="secondary" className="text-[10px] font-mono flex items-center gap-1">
-                          <KeyRound className="h-3 w-3" /> PIN: {selectedResident.pin}
-                        </Badge>
-                      )}
                     </div>
                     <p className="text-xs text-muted-foreground">
                       Phone: {selectedResident.application?.phone || '—'} · Email: {selectedResident.application?.email || '—'}
@@ -512,7 +540,7 @@ export function VacateResidentManager() {
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-bold flex items-center gap-1.5">
                     <Calendar className="h-3.5 w-3.5 text-primary" />
-                    2. Rent Check at Checkout (Calculated Automatically)
+                    2. Rent, month by month
                   </label>
                   <span className="text-[11px] text-muted-foreground font-mono">
                     Monthly Rent: {formatCurrency(monthlyRent)}
@@ -523,33 +551,66 @@ export function VacateResidentManager() {
                   <Table>
                     <TableHeader className="bg-muted/40">
                       <TableRow className="text-[11px]">
-                        <TableHead className="h-8 font-semibold">Month / Period</TableHead>
-                        <TableHead className="h-8 text-right font-semibold">Rent Due</TableHead>
-                        <TableHead className="h-8 text-right font-semibold">Amount Paid</TableHead>
-                        <TableHead className="h-8 text-right font-semibold">Balance Due</TableHead>
+                        <TableHead className="h-8 px-2 sm:px-4 font-semibold">Month / Period</TableHead>
+                        <TableHead className="h-8 px-2 sm:px-4 text-right font-semibold">Rent Due</TableHead>
+                        <TableHead className="h-8 px-2 sm:px-4 text-right font-semibold">Amount Paid</TableHead>
+                        <TableHead className="h-8 px-2 sm:px-4 text-right font-semibold">Balance</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {rentBreakdown.map((row, idx) => (
-                        <TableRow key={idx} className="text-xs">
-                          <TableCell className="py-2 font-medium">{row.label || row.month}</TableCell>
-                          <TableCell className="py-2 text-right font-mono">{formatCurrency(row.rent_due)}</TableCell>
-                          <TableCell className="py-2 text-right font-mono text-emerald-600">
-                            {formatCurrency(row.amount_paid)}
-                          </TableCell>
-                          <TableCell className="py-2 text-right font-mono font-bold text-rose-600">
-                            {formatCurrency(row.balance)}
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {rentBreakdown.map((row) => {
+                        const excess = Math.max(0, row.amount_paid - row.rent_due)
+                        const settledOutside = settledOutsideMonths.has(row.month)
+                        const canMarkSettled = !row.is_current_month && row.rent_due > 0 && (row.balance > 0 || settledOutside)
+                        return (
+                          <TableRow key={row.month} className="text-xs">
+                            <TableCell className="px-2 py-2 sm:px-4 font-medium">
+                              {row.label || row.month}
+                              {canMarkSettled && (
+                                <label className="mt-1 flex items-center gap-1.5 text-[11px] font-normal text-muted-foreground">
+                                  <input
+                                    type="checkbox"
+                                    className="h-4 w-4 rounded border-input"
+                                    checked={settledOutside}
+                                    onChange={() => setSettledOutsideMonths(prev => {
+                                      const next = new Set(prev)
+                                      if (next.has(row.month)) next.delete(row.month)
+                                      else next.add(row.month)
+                                      return next
+                                    })}
+                                  />
+                                  Already paid, not recorded here
+                                </label>
+                              )}
+                            </TableCell>
+                            <TableCell className="px-2 py-2 sm:px-4 text-right font-mono">{formatCurrency(row.rent_due)}</TableCell>
+                            <TableCell className="px-2 py-2 sm:px-4 text-right font-mono text-emerald-700">
+                              {formatCurrency(row.amount_paid)}
+                            </TableCell>
+                            <TableCell className={`py-2 text-right font-mono font-bold ${excess > 0 ? 'text-emerald-700' : row.balance > 0 ? 'text-rose-600' : 'text-muted-foreground'}`}>
+                              {excess > 0 ? `− ${formatCurrency(excess)}` : formatCurrency(row.balance)}
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
                       <TableRow className="bg-muted/20 font-bold text-xs border-t">
-                        <TableCell colSpan={3} className="py-2 text-right">
-                          Total Unpaid Rent to Deduct:
+                        <TableCell colSpan={3} className="px-2 py-2 sm:px-4 text-right">
+                          Unpaid rent to deduct
                         </TableCell>
-                        <TableCell className="py-2 text-right font-mono text-rose-600">
+                        <TableCell className="px-2 py-2 sm:px-4 text-right font-mono text-rose-600">
                           {formatCurrency(totalRentDue)}
                         </TableCell>
                       </TableRow>
+                      {totalExcessRentPaid > 0 && (
+                        <TableRow className="bg-muted/20 font-bold text-xs">
+                          <TableCell colSpan={3} className="px-2 py-2 sm:px-4 text-right">
+                            Rent paid in advance to give back
+                          </TableCell>
+                          <TableCell className="px-2 py-2 sm:px-4 text-right font-mono text-emerald-700">
+                            {formatCurrency(totalExcessRentPaid)}
+                          </TableCell>
+                        </TableRow>
+                      )}
                     </TableBody>
                   </Table>
                 </div>
@@ -585,9 +646,9 @@ export function VacateResidentManager() {
                     <Table>
                       <TableHeader className="bg-muted/40">
                         <TableRow className="text-[11px]">
-                          <TableHead className="h-8">Description</TableHead>
-                          <TableHead className="h-8 text-right">Amount</TableHead>
-                          <TableHead className="h-8 w-12 text-center">Action</TableHead>
+                          <TableHead className="h-8 px-2 sm:px-4">Description</TableHead>
+                          <TableHead className="h-8 px-2 sm:px-4 text-right">Amount</TableHead>
+                          <TableHead className="h-8 px-2 sm:px-4 w-12 text-center">Action</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -611,8 +672,8 @@ export function VacateResidentManager() {
                           </TableRow>
                         ))}
                         <TableRow className="bg-muted/20 font-bold text-xs border-t">
-                          <TableCell className="py-2 text-right">Total Other Deductions:</TableCell>
-                          <TableCell className="py-2 text-right font-mono text-rose-600">
+                          <TableCell className="px-2 py-2 sm:px-4 text-right">Total Other Deductions:</TableCell>
+                          <TableCell className="px-2 py-2 sm:px-4 text-right font-mono text-rose-600">
                             {formatCurrency(totalOtherDeductions)}
                           </TableCell>
                           <TableCell />
@@ -782,6 +843,7 @@ export function VacateResidentManager() {
                   <Button
                     size="sm"
                     onClick={() => setIsConfirmOpen(true)}
+                    disabled={!!dateError || !canSettleCheckout}
                     variant={settlementType === 'refund' ? 'default' : 'destructive'}
                     className="text-xs flex-1 sm:flex-initial gap-1.5"
                   >

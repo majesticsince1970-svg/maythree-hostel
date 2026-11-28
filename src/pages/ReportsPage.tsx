@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useRef } from 'react'
 import { useDemoData } from '@/contexts/DemoDataContext'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -6,9 +6,10 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
 import { Dialog } from '@/components/ui/dialog'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { formatCurrency, formatDate, todayIST, currentMonthIST } from '@/lib/utils'
 import { BRAND } from '@/lib/brandConfig'
 import { PrintTemplate } from '@/components/PrintTemplate'
+import { printIsolatedReceipt } from '@/lib/printUtils'
 import { CheckoutReceiptModal } from '@/components/CheckoutReceiptModal'
 import type { CheckoutReceipt } from '@/types/database'
 import {
@@ -16,26 +17,8 @@ import {
   Utensils, BedDouble, ShoppingBag, PieChart, Printer, Search,
   ReceiptText, FileSpreadsheet
 } from 'lucide-react'
+import { exportToCsv } from '@/lib/csv'
 
-function exportToCsv(data: Record<string, unknown>[], filename: string) {
-  if (data.length === 0) return
-  const headers = Object.keys(data[0])
-  const csvContent = [
-    headers.join(','),
-    ...data.map(row => headers.map(h => {
-      const val = String(row[h] ?? '')
-      return val.includes(',') || val.includes('"') ? `"${val.replace(/"/g, '""')}"` : val
-    }).join(','))
-  ].join('\n')
-
-  const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${filename}.csv`
-  link.click()
-  URL.revokeObjectURL(url)
-}
 
 export function ReportsPage() {
   const {
@@ -49,7 +32,8 @@ export function ReportsPage() {
     expenseCategories,
     checkoutReceipts
   } = useDemoData()
-  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const [selectedMonth, setSelectedMonth] = useState(() => currentMonthIST())
+  const statementPrintRef = useRef<HTMLDivElement>(null)
   const [activeTab, setActiveTab] = useState<'financials' | 'checkout_receipts'>('financials')
   const [receiptSearch, setReceiptSearch] = useState('')
   const [selectedReceipt, setSelectedReceipt] = useState<CheckoutReceipt | null>(null)
@@ -179,14 +163,14 @@ export function ReportsPage() {
       'Issued By': r.issued_by,
       'Date Issued': r.created_at
     }))
-    exportToCsv(data, `checkout_settlement_receipts_${new Date().toISOString().slice(0, 10)}`)
+    exportToCsv(data, `checkout_settlement_receipts_${todayIST()}`)
   }
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">Financial & Operational Reports</h1>
+          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Reports</h1>
           <p className="text-muted-foreground text-sm">Verified real-time hostel metrics, P&L summary, and checkout receipts</p>
         </div>
         {activeTab === 'financials' ? (
@@ -194,7 +178,7 @@ export function ReportsPage() {
             <Input
               type="month"
               value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
+              onChange={(e) => { if (/^\d{4}-\d{2}$/.test(e.target.value)) setSelectedMonth(e.target.value) }}
               className="w-auto h-9 text-sm"
             />
             <Button
@@ -570,7 +554,7 @@ export function ReportsPage() {
       />
 
       {/* Monthly Financial & P&L Statement A4 Print Modal */}
-      <Dialog open={isPrintFinancialOpen} onClose={() => setIsPrintFinancialOpen(false)}>
+      <Dialog open={isPrintFinancialOpen} onClose={() => setIsPrintFinancialOpen(false)} size="lg">
         <div className="space-y-4">
           <div className="flex items-center justify-between no-print border-b pb-2">
             <div>
@@ -581,17 +565,18 @@ export function ReportsPage() {
               <Button
                 size="sm"
                 className="h-8 text-xs bg-[#10375C] hover:bg-[#10375C]/90 text-white font-semibold"
-                onClick={() => window.print()}
+                onClick={() => {
+                  if (statementPrintRef.current) {
+                    printIsolatedReceipt(statementPrintRef.current.innerHTML, `Financial-Statement-${selectedMonth}`)
+                  }
+                }}
               >
                 <Printer className="h-3.5 w-3.5 mr-1.5" /> Print A4 Statement
-              </Button>
-              <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setIsPrintFinancialOpen(false)}>
-                Close
               </Button>
             </div>
           </div>
 
-          <div className="border rounded-xl overflow-hidden max-h-[75vh] overflow-y-auto">
+          <div ref={statementPrintRef} className="border rounded-xl overflow-hidden">
             <PrintTemplate
               documentTitle={`MONTHLY FINANCIAL & OPERATIONS STATEMENT (${selectedMonth})`}
               referenceNo={`FIN-P&L-${selectedMonth}`}
