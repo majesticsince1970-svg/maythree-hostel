@@ -60,3 +60,8 @@ Last updated: 28 November 2026.
 - `021_enum_values.sql` must be applied and committed before `022`, because PostgreSQL cannot use
   a new enum value in the transaction that adds it. For the same reason apply `021` before
   `015` and `018` when each file runs in a single transaction.
+- On the live project `014`–`016` and `018` were never run as separate files: everything they add
+  is also created by `021` and `022`, which were applied instead (order used: `021`, `019`, `020`,
+  then `022` in four consecutive parts). `017` was never applied there.
+- The `staff-admin` Edge Function is deployed with gateway JWT verification off, because it checks
+  the caller's session and admin role itself on every request.
