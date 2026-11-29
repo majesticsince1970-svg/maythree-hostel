@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useDemoData } from '@/contexts/DemoDataContext'
+import { cashSourceLabel } from '@/lib/cashLabels'
 import { useAction } from '@/lib/useAction'
 import { useAuth } from '@/contexts/AuthContext'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -27,7 +28,7 @@ const accountIcons: Record<string, typeof Wallet> = {
 }
 
 export function CashPage() {
-  const { cashAccounts, cashTransactions, topUpCash, recordCashCount } = useDemoData()
+  const { cashAccounts, cashTransactions, topUpCash, recordCashCount, advancesHeld } = useDemoData()
   const { isAdmin } = useAuth()
   const { addToast } = useToast()
   const [selectedAccountFilter, setSelectedAccountFilter] = useState<string>('all')
@@ -142,7 +143,7 @@ export function CashPage() {
       Account: t.accountName,
       Type: t.direction === 'in' ? 'Credit (+)' : 'Debit (-)',
       Amount: t.amount,
-      Source: t.source.replace('_', ' ').toUpperCase(),
+      Source: cashSourceLabel(t.source),
       Description: t.note
     }))
     exportToCsv(exportData, `Mythree_Ledger_${selectedAccountFilter}_${todayIST()}`)
@@ -220,6 +221,15 @@ export function CashPage() {
         })}
       </div>
 
+      {/* Advances are in these balances but belong to the residents */}
+      {advancesHeld > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span className="font-semibold">{formatCurrency(advancesHeld)}</span> of the {formatCurrency(grandTotal)} above is
+          refundable advances held for current residents. It is returned at checkout, so{' '}
+          <span className="font-semibold">{formatCurrency(grandTotal - advancesHeld)}</span> is the hostel's own money.
+        </div>
+      )}
+
       {/* Ledger Filter Tabs */}
       <div className="flex flex-wrap items-center gap-1.5 p-1 bg-muted/60 rounded-xl border w-fit">
         <Button
@@ -283,7 +293,7 @@ export function CashPage() {
                           {txn.accountName}
                         </Badge>
                         <span>·</span>
-                        <span className="capitalize">{txn.source.replace('_', ' ')}</span>
+                        <span>{cashSourceLabel(txn.source)}</span>
                       </div>
                     </div>
                   </div>

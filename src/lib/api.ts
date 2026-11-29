@@ -5,7 +5,7 @@ import type {
   Product, StockPurchaseItem, SaleItem, StockMovement, StockCount, VacatedResident,
   CheckoutReceipt, StaffProfile, Document as ApplicantDocument, PaymentMode, SalePaymentMode,
   ResidentStatus, CashDirection, CashSource, ExpenseStatus, StaffRole, ApplicationStatus,
-  RentBreakdownItem, DeductionItem, SettlementType,
+  RentBreakdownItem, DeductionItem, SettlementType, StoreAccountPayment, ResidentRentChange,
 } from '@/types/database'
 
 /**
@@ -88,6 +88,8 @@ export interface ResidentRow {
   pin: string | null
   pin_active: boolean | null
   advance_received: boolean
+  notice_given_on: string | null
+  expected_checkout_date: string | null
 }
 
 interface PaymentRow extends Omit<Payment, 'received_by' | 'resident'> {
@@ -109,6 +111,9 @@ export interface ExpenseRow {
   recorded_by_name: string | null
   status: ExpenseStatus
   approved_by: string | null
+  cancelled_at: string | null
+  cancelled_by_name: string | null
+  cancel_reason: string | null
 }
 
 export interface CashTransactionRow {
@@ -133,6 +138,9 @@ export interface SaleRow {
   resident_id: string | null
   payment_mode: SalePaymentMode
   total: number
+  voided_at: string | null
+  voided_by_name: string | null
+  void_reason: string | null
   created_at: string
 }
 
@@ -220,10 +228,12 @@ export interface MoneyData {
   cashTransactions: CashTransactionRow[]
   vacatedResidents: VacatedResident[]
   checkoutReceipts: CheckoutReceipt[]
+  storeAccountPayments: StoreAccountPayment[]
+  rentChanges: ResidentRentChange[]
 }
 
 export async function fetchMoney(): Promise<MoneyData> {
-  const [payments, expenseCategories, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts] = await Promise.all([
+  const [payments, expenseCategories, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts, storeAccountPayments, rentChanges] = await Promise.all([
     selectRows<PaymentRow>('payments', { orderBy: 'created_at', ascending: false }),
     selectRows<ExpenseCategory>('expense_categories', { orderBy: 'name' }),
     selectRows<Vendor>('vendors', { orderBy: 'name' }),
@@ -233,8 +243,14 @@ export async function fetchMoney(): Promise<MoneyData> {
     selectRows<CashTransactionRow>('cash_transactions', { orderBy: 'created_at', ascending: false, limit: 5000 }),
     selectRows<VacatedResident>('vacated_residents', { orderBy: 'created_at', ascending: false }),
     selectRows<CheckoutReceipt>('checkout_receipts', { orderBy: 'created_at', ascending: false }),
+    selectRows<StoreAccountPayment>('store_account_payments', { orderBy: 'created_at', ascending: false, limit: 5000 }),
+    selectRows<ResidentRentChange>('resident_rent_changes', { orderBy: 'effective_month' }),
   ])
-  return { payments, expenseCategories, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts }
+  return {
+    payments, expenseCategories, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts,
+    storeAccountPayments: storeAccountPayments.map(p => ({ ...p, amount: Number(p.amount) })),
+    rentChanges: rentChanges.map(c => ({ ...c, monthly_rent: Number(c.monthly_rent) })),
+  }
 }
 
 export interface StoreData {
@@ -336,6 +352,31 @@ export function markAdvanceReceived(residentId: string, accountId: string | null
   return rpc<void>('mark_advance_received', { p_resident_id: residentId, p_account_id: accountId })
 }
 
+export function changeResidentRent(residentId: string, newRent: number, effectiveMonth: string): Promise<void> {
+  return rpc<void>('change_resident_rent', { p_resident_id: residentId, p_new_rent: newRent, p_effective_month: effectiveMonth })
+}
+
+export function setResidentNotice(residentId: string, onNotice: boolean, expectedDate: string | null): Promise<void> {
+  return rpc<void>('set_resident_notice', { p_resident_id: residentId, p_on_notice: onNotice, p_expected_date: expectedDate })
+}
+
+/** Records a payment against a resident's store account; resolves to what she still owes the store. */
+export function settleStoreAccount(residentId: string, amount: number, mode: 'cash' | 'UPI', reference: string | null): Promise<number> {
+  return rpc<number>('settle_store_account', { p_resident_id: residentId, p_amount: amount, p_mode: mode, p_reference: reference })
+}
+
+export function voidRentPayment(paymentId: string, reason: string): Promise<void> {
+  return rpc<void>('void_rent_payment', { p_payment_id: paymentId, p_reason: reason })
+}
+
+export function cancelExpense(expenseId: string, reason: string): Promise<void> {
+  return rpc<void>('cancel_expense', { p_expense_id: expenseId, p_reason: reason })
+}
+
+export function voidSale(saleId: string, reason: string): Promise<void> {
+  return rpc<void>('void_sale', { p_sale_id: saleId, p_reason: reason })
+}
+
 export function resetResidentPin(residentId: string): Promise<string> {
   return rpc<string>('reset_resident_pin', { p_resident_id: residentId })
 }
@@ -400,11 +441,6 @@ export function recordExpense(args: {
     p_paid_from: args.paidFrom,
     p_bill_no: args.billNo,
   })
-}
-
-export async function setExpenseStatus(id: string, status: ExpenseStatus): Promise<void> {
-  const { error } = await db.from('expenses').update({ status }).eq('id', id)
-  if (error) raise(error)
 }
 
 export function cashTopUp(targetAccountId: string, amount: number, sourceAccountId: string | null, note: string | null): Promise<void> {

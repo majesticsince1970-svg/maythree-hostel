@@ -6,7 +6,9 @@ export type DocumentKind = 'photo' | 'id_proof' | 'certificate' | 'other'
 export type StaffRole = 'admin' | 'staff' | 'store_staff'
 export type ExpenseStatus = 'recorded' | 'approved' | 'rejected'
 export type CashDirection = 'in' | 'out'
-export type CashSource = 'opening' | 'top_up' | 'expense' | 'rent_payment' | 'store_sale' | 'transfer' | 'bank_deposit' | 'adjustment'
+export type CashSource =
+  | 'opening' | 'top_up' | 'expense' | 'rent_payment' | 'store_sale' | 'transfer' | 'bank_deposit' | 'adjustment'
+  | 'advance' | 'checkout' | 'stock_purchase' | 'store_account' | 'reversal'
 export type CashAccountKind = 'petty_cash' | 'store_counter' | 'rent_collection' | 'bank' | 'upi'
 export type StockMovementType = 'purchase' | 'sale' | 'return' | 'damage' | 'expiry' | 'adjustment'
 export type SalePaymentMode = 'cash' | 'UPI' | 'on_account'
@@ -96,6 +98,10 @@ export interface Resident {
   status: ResidentStatus
   pin?: string
   pin_active?: boolean
+  /** false while a promised advance has not been collected yet */
+  advance_received?: boolean
+  notice_given_on?: string | null
+  expected_checkout_date?: string | null
   application?: Application
   bed?: Bed
   payments?: Payment[]
@@ -183,6 +189,10 @@ export interface Payment {
   receipt_no: string
   /** Set when the rent was settled as part of a checkout (taken from the advance or collected with it) */
   checkout_receipt_no?: string | null
+  /** Set when an admin cancelled this receipt; cancelled receipts never count towards rent paid */
+  voided_at?: string | null
+  voided_by_name?: string | null
+  void_reason?: string | null
   resident?: Resident
 }
 
@@ -295,8 +305,12 @@ export interface Expense {
   bill_no: string | null
   bill_photo_path: string | null
   recorded_by: string
+  /** 'rejected' means the expense was cancelled and its money put back */
   status: ExpenseStatus
   approved_by: string | null
+  cancelled_at?: string | null
+  cancelled_by_name?: string | null
+  cancel_reason?: string | null
   category?: ExpenseCategory
   vendor?: Vendor
 }
@@ -374,6 +388,9 @@ export interface Sale {
   resident_id: string | null
   payment_mode: SalePaymentMode
   total: number
+  voided_at?: string | null
+  voided_by_name?: string | null
+  void_reason?: string | null
   items?: SaleItem[]
   resident?: Resident
 }
@@ -431,9 +448,37 @@ export interface RentDueView {
   period_month: string
   rent_due: number
   paid: number
+  /** Everything she owes: rent for every unpaid month plus her store account */
   balance: number
   phone: string
   store_dues?: number
+  /** Rent owed for this month and all earlier ones */
+  rent_balance: number
+  /** Rent owed for months before this one */
+  arrears: number
+  /** The unpaid months, oldest first */
+  months_owed: { month: string; label: string; balance: number }[]
+}
+
+/** Money received against a resident's store account (purchases billed "on account") */
+export interface StoreAccountPayment {
+  id: string
+  resident_id: string
+  amount: number
+  paid_on: string
+  mode: 'cash' | 'UPI' | 'checkout'
+  reference: string | null
+  account_id: string | null
+  recorded_by_name: string | null
+  checkout_receipt_no: string | null
+}
+
+export interface ResidentRentChange {
+  id: string
+  resident_id: string
+  effective_month: string
+  monthly_rent: number
+  changed_by_name: string | null
 }
 
 export interface PublicRoomOption {

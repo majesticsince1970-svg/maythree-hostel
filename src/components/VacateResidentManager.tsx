@@ -11,6 +11,7 @@ import { Dialog, DialogHeader, DialogTitle, DialogDescription } from '@/componen
 import { useToast } from '@/components/ui/toast'
 import { formatCurrency, formatDate, formatMonth, todayIST } from '@/lib/utils'
 import { CheckoutReceiptModal } from '@/components/CheckoutReceiptModal'
+import { buildRentLedger } from '@/lib/rentLedger'
 import type { VacatedResident, SettlementType, RentBreakdownItem, DeductionItem, CheckoutReceipt } from '@/types/database'
 import {
   UserMinus, CheckCircle2, AlertTriangle, ArrowDownRight, ArrowUpRight,
@@ -39,7 +40,8 @@ export function VacateResidentManager() {
   const {
     residents,
     payments,
-    sales,
+    storeDueFor,
+    rentChangesFor,
     cashAccounts,
     vacatedResidents,
     checkoutReceipts,
@@ -91,12 +93,8 @@ export function VacateResidentManager() {
     return activeResidents.find(r => r.id === selectedResidentId)
   }, [activeResidents, selectedResidentId])
 
-  const residentStoreDues = useMemo(() => {
-    if (!selectedResidentId) return 0
-    return sales
-      .filter(s => s.resident_id === selectedResidentId && s.payment_mode === 'on_account')
-      .reduce((s, sale) => s + sale.total, 0)
-  }, [selectedResidentId, sales])
+  // What she still owes the store (purchases on her account, less what she has paid against them)
+  const residentStoreDues = selectedResidentId ? storeDueFor(selectedResidentId) : 0
 
   // Opened from a resident's profile or the bed board with ?resident=<id>: preselect her
   useEffect(() => {
@@ -148,77 +146,22 @@ export function VacateResidentManager() {
           : ''
 
   // ── Rent ledger: one row per month from admission to checkout ──
-  // Every earlier month is charged in full; the checkout month follows the rent rule
-  // (pro-rata for the days stayed, or the full month). Each row is compared with the payments
-  // recorded for that month, so unpaid months are deducted and advance payments are credited.
+  // Worked out by the same function as the dues list, so the two always agree: months stayed in
+  // full are charged in full; the joining month and the checkout month follow the rent rule
+  // (days stayed, or the full month). Unpaid months are deducted and advance payments credited.
   const rentBreakdown = useMemo<RentBreakdownItem[]>(() => {
     if (!selectedResident || dateError) return []
-
-    const checkIn = selectedResident.check_in_date
-    const [inYear, inMonth, inDay] = checkIn.split('-').map(Number)
-    const [outYear, outMonth, outDay] = vacateDate.split('-').map(Number)
-    const lastKey = vacateDate.slice(0, 7)
-    const residentPayments = payments.filter(p => p.resident_id === selectedResident.id)
-    const paidFor = (key: string) => residentPayments
-      .filter(p => p.period_month === key)
-      .reduce((sum, p) => sum + p.amount, 0)
-
-    const items: RentBreakdownItem[] = []
-    let year = inYear
-    let month = inMonth
-    // Guard against a bad admission date producing an endless ledger
-    for (let i = 0; i < 240; i++) {
-      const key = `${year}-${String(month).padStart(2, '0')}`
-      if (key > lastKey) break
-      const isLast = key === lastKey
-      const paid = paidFor(key)
-      let due = monthlyRent
-      let label = formatMonth(key)
-      let daysStayed: number | undefined
-      let totalDays: number | undefined
-
-      if (isLast) {
-        totalDays = new Date(Date.UTC(outYear, outMonth, 0)).getUTCDate()
-        const startDay = year === inYear && month === inMonth ? inDay : 1
-        daysStayed = Math.max(1, Math.min(totalDays, outDay - startDay + 1))
-        if (localRentRule === 'per_day') {
-          due = Math.round((monthlyRent / totalDays) * daysStayed)
-          label = `${label} (${daysStayed} of ${totalDays} days)`
-        } else {
-          label = `${label} (full month)`
-        }
-      }
-
-      const settledOutside = settledOutsideMonths.has(key)
-      items.push({
-        month: key,
-        label: settledOutside ? `${label} — paid earlier, not in system` : label,
-        rent_due: settledOutside ? Math.min(due, paid) : due,
-        amount_paid: paid,
-        balance: settledOutside ? 0 : Math.max(0, due - paid),
-        is_current_month: isLast,
-        days_stayed: daysStayed,
-        total_days: totalDays,
-      })
-
-      month += 1
-      if (month > 12) { month = 1; year += 1 }
-    }
-
-    // Rent already paid for months after checkout is money owed back to the resident
-    const laterMonths = Array.from(new Set(residentPayments.map(p => p.period_month).filter(k => k > lastKey))).sort()
-    for (const key of laterMonths) {
-      items.push({
-        month: key,
-        label: `${formatMonth(key)} (paid in advance)`,
-        rent_due: 0,
-        amount_paid: paidFor(key),
-        balance: 0,
-      })
-    }
-
-    return items
-  }, [selectedResident, vacateDate, dateError, localRentRule, monthlyRent, payments, settledOutsideMonths])
+    return buildRentLedger({
+      checkInDate: selectedResident.check_in_date,
+      uptoDate: vacateDate,
+      leaving: true,
+      monthlyRent,
+      rentChanges: rentChangesFor(selectedResident.id),
+      rule: localRentRule,
+      payments: payments.filter(p => p.resident_id === selectedResident.id),
+      settledOutsideMonths,
+    })
+  }, [selectedResident, vacateDate, dateError, localRentRule, monthlyRent, payments, settledOutsideMonths, rentChangesFor])
 
   const totalRentDue = useMemo(() => {
     return rentBreakdown.reduce((sum, item) => sum + item.balance, 0)

@@ -27,6 +27,8 @@ export function ReportsPage() {
     expenses,
     products,
     sales,
+    stockMovements,
+    stockPurchases,
     cashAccounts,
     beds,
     expenseCategories,
@@ -40,9 +42,19 @@ export function ReportsPage() {
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false)
   const [isPrintFinancialOpen, setIsPrintFinancialOpen] = useState(false)
 
-  // Rent Income in selected month
+  // Everything on this statement is counted by the date it happened, so rent, sales and expenses
+  // line up with each other and with the cash book. Rent is the money received in the month,
+  // whichever month it was for.
   const rentIncome = useMemo(() =>
-    payments.filter(p => p.period_month === selectedMonth).reduce((s, p) => s + p.amount, 0),
+    payments.filter(p => p.paid_on.startsWith(selectedMonth)).reduce((s, p) => s + p.amount, 0),
+    [payments, selectedMonth]
+  )
+  const rentFromAdvances = useMemo(() =>
+    payments.filter(p => p.paid_on.startsWith(selectedMonth) && p.checkout_receipt_no).reduce((s, p) => s + p.amount, 0),
+    [payments, selectedMonth]
+  )
+  const rentForOtherMonths = useMemo(() =>
+    payments.filter(p => p.paid_on.startsWith(selectedMonth) && p.period_month !== selectedMonth).reduce((s, p) => s + p.amount, 0),
     [payments, selectedMonth]
   )
 
@@ -82,7 +94,22 @@ export function ReportsPage() {
     [monthExpenses]
   )
 
-  const grossProfit = (rentIncome + storeSalesTotal) - costOfGoods - totalExpenses
+  // Stock lost in the month at cost: damaged or expired items and count shortages
+  // (a count that finds extra stock reduces it)
+  const stockLoss = useMemo(() => {
+    const costById = new Map(products.map(p => [p.id, p.cost_price]))
+    return stockMovements
+      .filter(m => m.date.startsWith(selectedMonth) && (m.type === 'damage' || m.type === 'expiry' || (m.type === 'adjustment' && !m.ref_id)))
+      .reduce((sum, m) => sum - m.qty * (costById.get(m.product_id) || 0), 0)
+  }, [stockMovements, products, selectedMonth])
+
+  // Shown for information: buying stock is money out, but it only becomes a cost when the items are sold
+  const stockPurchased = useMemo(() => stockPurchases
+    .filter(p => p.purchase_date.startsWith(selectedMonth))
+    .reduce((sum, p) => sum + (p.items || []).reduce((s, i) => s + i.qty * i.unit_cost, 0), 0),
+    [stockPurchases, selectedMonth])
+
+  const grossProfit = (rentIncome + storeSalesTotal) - costOfGoods - stockLoss - totalExpenses
 
   // Food metrics
   const activeResidents = residents.filter(r => r.status === 'active').length
@@ -122,6 +149,9 @@ export function ReportsPage() {
       { 'Report Section': 'Income', 'Item': 'Rent Collections', 'Amount (INR)': rentIncome },
       { 'Report Section': 'Income', 'Item': 'Store Sales', 'Amount (INR)': storeSalesTotal },
       { 'Report Section': 'COGS', 'Item': 'Cost of Goods Sold', 'Amount (INR)': costOfGoods },
+      { 'Report Section': 'COGS', 'Item': 'Stock written off / count differences', 'Amount (INR)': stockLoss },
+      { 'Report Section': 'Information', 'Item': 'Stock purchased in the month (not a cost until sold)', 'Amount (INR)': stockPurchased },
+      { 'Report Section': 'Information', 'Item': 'Rent settled from advances at checkout (included in rent)', 'Amount (INR)': rentFromAdvances },
       { 'Report Section': 'Expenses', 'Item': 'Operating Expenses Total', 'Amount (INR)': totalExpenses },
       ...expenseBreakdown.map(e => ({ 'Report Section': 'Expense Breakdown', 'Item': e.name, 'Amount (INR)': e.amount })),
       { 'Report Section': 'Summary', 'Item': 'Net Profit / Operating Surplus', 'Amount (INR)': grossProfit },
@@ -251,8 +281,12 @@ export function ReportsPage() {
             <div className="flex items-center gap-2.5">
               <TrendingUp className="h-4 w-4 text-green-600 dark:text-green-400" />
               <div>
-                <span className="font-semibold text-foreground text-sm">Rent Income (Collected)</span>
-                <p className="text-xs text-muted-foreground">Collected from hostel residents</p>
+                <span className="font-semibold text-foreground text-sm">Rent received in the month</span>
+                <p className="text-xs text-muted-foreground">
+                  Counted by the date it was paid
+                  {rentForOtherMonths > 0 && ` · ${formatCurrency(rentForOtherMonths)} of it was for other months`}
+                  {rentFromAdvances > 0 && ` · ${formatCurrency(rentFromAdvances)} settled from advances at checkout`}
+                </p>
               </div>
             </div>
             <span className="font-bold text-green-600 dark:text-green-400 text-base">{formatCurrency(rentIncome)}</span>
@@ -280,6 +314,19 @@ export function ReportsPage() {
             <span className="font-bold text-red-600 dark:text-red-400 text-base">−{formatCurrency(costOfGoods)}</span>
           </div>
 
+          {stockLoss !== 0 && (
+            <div className="flex items-center justify-between p-3 bg-red-50 dark:bg-red-950/40 rounded-lg border border-red-200 dark:border-red-900">
+              <div className="flex items-center gap-2.5">
+                <TrendingDown className="h-4 w-4 text-red-600 dark:text-red-400" />
+                <div>
+                  <span className="font-semibold text-foreground text-sm">Stock written off</span>
+                  <p className="text-xs text-muted-foreground">Damaged or expired items and stock-count differences, at cost</p>
+                </div>
+              </div>
+              <span className="font-bold text-red-600 dark:text-red-400 text-base">{stockLoss > 0 ? '−' : '+'}{formatCurrency(Math.abs(stockLoss))}</span>
+            </div>
+          )}
+
           <div className="flex items-center justify-between p-3 bg-red-50 dark:bg-red-950/40 rounded-lg border border-red-200 dark:border-red-900">
             <div className="flex items-center gap-2.5">
               <TrendingDown className="h-4 w-4 text-red-600 dark:text-red-400" />
@@ -295,7 +342,11 @@ export function ReportsPage() {
             <div className="flex items-center justify-between p-4 bg-primary/5 rounded-xl border border-primary/20">
               <div>
                 <span className="text-lg font-bold text-foreground">Net Operating Balance</span>
-                <p className="text-xs text-muted-foreground">Gross hostel operating profit after food & utilities</p>
+                <p className="text-xs text-muted-foreground">
+                  Income less the cost of goods sold, stock written off and expenses.
+                  {stockPurchased > 0 && ` Stock bought this month (${formatCurrency(stockPurchased)}) is not a cost until it is sold.`}
+                  {' '}Advances are not income and are not counted here.
+                </p>
               </div>
               <span className={`text-2xl font-bold ${grossProfit >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
                 {grossProfit >= 0 ? '+' : '−'}{formatCurrency(Math.abs(grossProfit))}
@@ -598,7 +649,7 @@ export function ReportsPage() {
                   </thead>
                   <tbody className="divide-y divide-neutral-200">
                     <tr>
-                      <td className="p-2">Hostel Accommodation & Bed Rent Collections</td>
+                      <td className="p-2">Hostel Accommodation & Bed Rent Received (by date paid)</td>
                       <td className="p-2 text-right font-mono font-bold">{formatCurrency(rentIncome)}</td>
                     </tr>
                     <tr>
@@ -634,6 +685,13 @@ export function ReportsPage() {
                       <td className="p-2 text-right text-neutral-500 font-mono">—</td>
                       <td className="p-2 text-right font-mono">{formatCurrency(costOfGoods)}</td>
                     </tr>
+                    {stockLoss !== 0 && (
+                      <tr>
+                        <td className="p-2">Stock written off / count differences (at cost)</td>
+                        <td className="p-2 text-right text-neutral-500 font-mono">—</td>
+                        <td className="p-2 text-right font-mono">{formatCurrency(stockLoss)}</td>
+                      </tr>
+                    )}
                     {expenseBreakdown.map((item) => (
                       <tr key={item.name}>
                         <td className="p-2">{item.name}</td>
@@ -644,7 +702,7 @@ export function ReportsPage() {
                     <tr className="bg-neutral-100 font-bold border-t">
                       <td className="p-2" colSpan={2}>Total Operating Outgoings</td>
                       <td className="p-2 text-right font-mono font-bold text-rose-700">
-                        {formatCurrency(costOfGoods + totalExpenses)}
+                        {formatCurrency(costOfGoods + stockLoss + totalExpenses)}
                       </td>
                     </tr>
                   </tbody>

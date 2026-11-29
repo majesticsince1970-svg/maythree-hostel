@@ -200,8 +200,9 @@ BEGIN
     IF v_already >= v_month_rent THEN
       RAISE EXCEPTION 'Rent for % is already fully paid (₹%). Choose another month.', to_char(to_date(p_period_month, 'YYYY-MM'), 'Mon YYYY'), trim(to_char(v_already, 'FM99,99,99,990'));
     END IF;
-    RAISE EXCEPTION '₹% is already recorded for %; only ₹% is left to pay for that month.',
-      trim(to_char(v_already, 'FM99,99,99,990')), to_char(to_date(p_period_month, 'YYYY-MM'), 'Mon YYYY'), trim(to_char(v_month_rent - v_already, 'FM99,99,99,990'));
+    RAISE EXCEPTION '₹% is already recorded for %. Adding ₹% would be more than a full month''s rent (₹%). Check the month and the amount.',
+      trim(to_char(v_already, 'FM99,99,99,990')), to_char(to_date(p_period_month, 'YYYY-MM'), 'Mon YYYY'),
+      trim(to_char(p_amount, 'FM99,99,99,990')), trim(to_char(v_month_rent, 'FM99,99,99,990'));
   END IF;
 
   INSERT INTO payments (resident_id, period_month, amount, paid_on, mode, reference, received_by, received_by_name, receipt_no)

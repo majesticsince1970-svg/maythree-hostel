@@ -88,7 +88,8 @@ export function DashboardPage() {
     cashAccounts,
     products,
     expenses,
-    attendanceStats
+    attendanceStats,
+    advancesHeld
   } = useDemoData()
   const s = dashboardStats
 
@@ -272,7 +273,7 @@ export function DashboardPage() {
             <div className="flex items-start justify-between gap-2">
               <div>
                 <p className="text-xs font-medium text-muted-foreground sm:text-sm">
-                  Rent collected · {formatMonth(currentMonthIST())}
+                  Rent for {formatMonth(currentMonthIST())} · collected so far
                 </p>
                 <p className="text-2xl font-bold tracking-tight sm:text-3xl">
                   {formatCurrency(s.rent_collected_this_month)}
@@ -414,6 +415,11 @@ export function DashboardPage() {
                 <p className="text-sm font-semibold">Total</p>
                 <p className="text-lg font-bold text-primary">{formatCurrency(totalCash)}</p>
               </div>
+              {advancesHeld > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  Includes {formatCurrency(advancesHeld)} of refundable advances held for residents.
+                </p>
+              )}
             </div>
           </SectionCard>
         )}

@@ -14,7 +14,9 @@ import {
   Search, Plus, Minus, Trash2, ShoppingCart, CreditCard,
   Banknote, Printer, Sparkles, User, Receipt, CheckCircle2
 } from 'lucide-react'
-import type { Product, SalePaymentMode } from '@/types/database'
+import type { Product, Sale, SalePaymentMode } from '@/types/database'
+import { useAuth } from '@/contexts/AuthContext'
+import { CancelEntryDialog } from '@/components/CancelEntryDialog'
 
 interface CartItem {
   product: Product
@@ -31,8 +33,10 @@ interface CompletedSaleReceipt {
 }
 
 export function StorePOSPage() {
-  const { products, residents, sales, recordSale } = useDemoData()
+  const { products, residents, sales, recordSale, cancelSale } = useDemoData()
+  const { isAdmin } = useAuth()
   const { addToast } = useToast()
+  const [cancelTarget, setCancelTarget] = useState<Sale | null>(null)
   const [search, setSearch] = useState('')
   const [cart, setCart] = useState<CartItem[]>([])
   const [paymentMode, setPaymentMode] = useState<SalePaymentMode>('cash')
@@ -440,7 +444,9 @@ export function StorePOSPage() {
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-foreground">Order #{sale.id.slice(-6)}</span>
-                        <Badge variant="outline" className="text-[10px] uppercase">{sale.payment_mode}</Badge>
+                        <Badge variant="outline" className="text-[10px]">
+                          {sale.payment_mode === 'on_account' ? 'On resident account' : sale.payment_mode === 'UPI' ? 'UPI' : 'Cash'}
+                        </Badge>
                       </div>
                       <p className="text-xs text-muted-foreground mt-0.5">
                         {formatDate(sale.sale_date)} · Customer: {resident?.application?.full_name || 'Walk-in'} · {itemsCount} item(s)
@@ -479,6 +485,17 @@ export function StorePOSPage() {
                       >
                         Receipt
                       </Button>
+                      {isAdmin && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 text-xs text-destructive hover:bg-destructive/10"
+                          onClick={() => setCancelTarget(sale)}
+                          aria-label={`Cancel order ${sale.id.slice(-6)}`}
+                        >
+                          Cancel
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )
@@ -586,6 +603,31 @@ export function StorePOSPage() {
           <span>View order ↓</span>
         </a>
       )}
+      <CancelEntryDialog
+        open={!!cancelTarget}
+        onClose={() => setCancelTarget(null)}
+        title={cancelTarget ? `Cancel order #${cancelTarget.id.slice(-6)}?` : 'Cancel order?'}
+        description={cancelTarget ? (
+          <>
+            The {formatCurrency(cancelTarget.total)} sale will be marked as cancelled, its items put back into stock
+            {cancelTarget.payment_mode === 'on_account'
+              ? ' and the amount taken off the resident’s store account.'
+              : ' and the money taken back out of the account it went into.'}
+          </>
+        ) : null}
+        confirmLabel="Cancel sale"
+        onConfirm={async (reason) => {
+          if (!cancelTarget) return false
+          try {
+            await cancelSale(cancelTarget.id, reason)
+            addToast({ type: 'success', title: 'Sale cancelled', description: 'Stock and money have been put back.' })
+            return true
+          } catch (err) {
+            addToast({ type: 'error', title: 'Sale not cancelled', description: err instanceof Error ? err.message : 'Please try again.' })
+            return false
+          }
+        }}
+      />
     </div>
   )
 }

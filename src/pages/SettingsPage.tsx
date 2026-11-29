@@ -547,9 +547,10 @@ export function SettingsPage() {
             </CardHeader>
             <CardContent className="space-y-6">
               <div>
-                <h4 className="text-sm font-semibold mb-1">Current Month Rent Rule on Checkout</h4>
+                <h4 className="text-sm font-semibold mb-1">Rent for a month she did not stay in full</h4>
                 <p className="text-xs text-muted-foreground mb-4">
-                  Controls how the system automatically calculates the rent for the month in which a resident vacates.
+                  Applies to the month a resident joins and the month she leaves. The dues list, the payment form and the
+                  checkout settlement all follow this one rule. Every month in between is always charged in full.
                 </p>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -559,7 +560,7 @@ export function SettingsPage() {
                     onClick={async () => {
                       if (checkoutRentRule === 'per_day') return
                       if ((await run(() => setCheckoutRentRule('per_day'), 'Rule not changed')).ok) {
-                        addToast({ type: 'success', title: 'Rule updated', description: 'Checkout month is charged for the days stayed.' })
+                        addToast({ type: 'success', title: 'Rule updated', description: 'Joining and leaving months are charged for the days stayed.' })
                       }
                     }}
                     className={`cursor-pointer p-4 rounded-xl border-2 transition-all space-y-2 ${
@@ -575,7 +576,7 @@ export function SettingsPage() {
                       )}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Calculates daily rate = Monthly Rent / Days in Month, then multiplies by the exact number of days stayed up to the checkout date.
+                      Daily rate = monthly rent / days in the month, multiplied by the days she actually stayed: from her joining date in the first month, and up to the checkout date in the last.
                     </p>
                     <div className="text-[11px] font-mono bg-muted/60 p-2 rounded text-muted-foreground">
                       Example: ₹6,500 / 30 days × 12 days = ₹2,600
@@ -588,7 +589,7 @@ export function SettingsPage() {
                     onClick={async () => {
                       if (checkoutRentRule === 'full_month') return
                       if ((await run(() => setCheckoutRentRule('full_month'), 'Rule not changed')).ok) {
-                        addToast({ type: 'success', title: 'Rule updated', description: 'Checkout month is charged in full.' })
+                        addToast({ type: 'success', title: 'Rule updated', description: 'Joining and leaving months are charged in full.' })
                       }
                     }}
                     className={`cursor-pointer p-4 rounded-xl border-2 transition-all space-y-2 ${
@@ -604,7 +605,7 @@ export function SettingsPage() {
                       )}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Charges the resident for the full calendar month regardless of the day of departure.
+                      Charges the full calendar month whichever day she joins or leaves.
                     </p>
                     <div className="text-[11px] font-mono bg-muted/60 p-2 rounded text-muted-foreground">
                       Example: Checking out on 12th = Full ₹6,500 due

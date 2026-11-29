@@ -5,13 +5,14 @@ import { useAuth } from '@/contexts/AuthContext'
 import * as api from '@/lib/api'
 import { numberToWordsINR } from '@/lib/numberToWords'
 import { currentMonthIST, todayIST, HOSTEL_TIME_ZONE } from '@/lib/utils'
+import { buildRentLedger, ledgerOwed, type RentChange } from '@/lib/rentLedger'
 import type {
   Application, Bed, Room, RoomType, Flat, Resident, Payment,
   ExpenseCategory, Expense, CashAccount, CashTransaction, CashAccountKind,
   Product, Vendor, Sale, SaleItem, StockMovement, StockPurchase, StockCount,
   DashboardStats, RentDueView, ApplicationStatus, BedStatus, StaffProfile, SalePaymentMode,
   VacatedResident, SettlementType, PaymentMode, RentBreakdownItem, DeductionItem, CheckoutReceipt,
-  AttendanceMovement, Document as ApplicantDocument, StaffRole,
+  AttendanceMovement, Document as ApplicantDocument, StaffRole, StoreAccountPayment,
 } from '@/types/database'
 
 /**
@@ -50,7 +51,7 @@ const TABLE_GROUP: Record<string, DataGroup> = {
   room_types: 'core', flats: 'core', rooms: 'core', beds: 'core', applications: 'core', documents: 'core',
   residents: 'core', staff_profiles: 'core', app_settings: 'core',
   payments: 'money', expenses: 'money', vendors: 'money', cash_accounts: 'money', cash_transactions: 'money',
-  vacated_residents: 'money', checkout_receipts: 'money',
+  vacated_residents: 'money', checkout_receipts: 'money', store_account_payments: 'money', resident_rent_changes: 'money',
   products: 'store', sales: 'store', sale_items: 'store', stock_movements: 'store', stock_purchases: 'store',
   stock_purchase_items: 'store', stock_counts: 'store',
   attendance_movements: 'attendance',
@@ -62,7 +63,7 @@ const EMPTY_CORE: api.CoreData = {
 }
 const EMPTY_MONEY: api.MoneyData = {
   payments: [], expenseCategories: [], vendors: [], expenses: [], cashAccounts: [], balances: [],
-  cashTransactions: [], vacatedResidents: [], checkoutReceipts: [],
+  cashTransactions: [], vacatedResidents: [], checkoutReceipts: [], storeAccountPayments: [], rentChanges: [],
 }
 const EMPTY_STORE: api.StoreData = {
   products: [], stockLevels: [], sales: [], saleItems: [], stockMovements: [], stockPurchases: [],
@@ -113,6 +114,17 @@ interface DemoDataContextType {
   // Computed
   dashboardStats: DashboardStats
   rentDueList: RentDueView[]
+  /** Rent receipts an admin cancelled. `payments` never includes these. */
+  cancelledPayments: Payment[]
+  /** Store sales an admin cancelled. `sales` never includes these. */
+  cancelledSales: Sale[]
+  storeAccountPayments: StoreAccountPayment[]
+  /** What a resident still owes the store for purchases billed to her account */
+  storeDueFor: (residentId: string) => number
+  /** Rent changes recorded for a resident after admission (empty when her rent never changed) */
+  rentChangesFor: (residentId: string) => RentChange[]
+  /** Refundable advances currently held for residents who are staying */
+  advancesHeld: number
   // Applications
   refreshApplications: () => Promise<void>
   loadApplicationDocuments: (applicationId: string) => Promise<void>
@@ -126,6 +138,8 @@ interface DemoDataContextType {
   vacateResident: (params: VacateResidentParams) => Promise<{ receipt: CheckoutReceipt }>
   resetResidentPin: (residentId: string) => Promise<string>
   markAdvanceReceived: (residentId: string, accountId?: string) => Promise<void>
+  changeResidentRent: (residentId: string, newRent: number, effectiveMonth: string) => Promise<void>
+  setResidentNotice: (residentId: string, onNotice: boolean, expectedDate?: string | null) => Promise<void>
   updateBedStatus: (bedId: string, status: BedStatus) => Promise<void>
   // Money
   addPayment: (payment: { resident_id: string; period_month: string; amount: number; mode: PaymentMode; reference: string | null }) => Promise<Payment>
@@ -133,7 +147,9 @@ interface DemoDataContextType {
     expense_date: string; category_id: string; vendor_id: string | null; description: string
     amount: number; paid_from: string; bill_no: string | null
   }) => Promise<void>
-  updateExpenseStatus: (id: string, status: 'approved' | 'rejected') => Promise<void>
+  cancelPayment: (paymentId: string, reason: string) => Promise<void>
+  cancelExpense: (expenseId: string, reason: string) => Promise<void>
+  settleStoreAccount: (residentId: string, amount: number, mode: 'cash' | 'UPI', reference?: string | null) => Promise<number>
   topUpCash: (targetAccountId: string, amount: number, sourceAccountId?: string, note?: string) => Promise<void>
   recordCashCount: (accountId: string, countedAmount: number, note?: string) => Promise<number>
   // Store
@@ -144,6 +160,7 @@ interface DemoDataContextType {
   recordPurchase: (vendorId: string | null, invoiceNo: string, paidFrom: string, items: { productId: string; qty: number; unitCost: number }[], purchasedOn?: string) => Promise<void>
   recordStockAdjustment: (productId: string, countedQty: number, reason: string) => Promise<void>
   recordDamageExpiry: (productId: string, qty: number, type: 'damage' | 'expiry', reason: string) => Promise<void>
+  cancelSale: (saleId: string, reason: string) => Promise<void>
   // Settings
   updateRoomType: (id: string, changes: Partial<RoomType>) => Promise<void>
   updateRoomConfig: (roomId: string, changes: { room_type_id?: string }) => Promise<void>
@@ -311,7 +328,21 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
   const staffList = useMemo<StaffProfile[]>(() => core.staff.map(api.toStaffProfile), [core.staff])
 
-  const payments = useMemo<Payment[]>(() => money.payments.map(api.toPayment), [money.payments])
+  // Cancelled receipts stay on record but never count as rent paid
+  const allPayments = useMemo<Payment[]>(() => money.payments.map(api.toPayment), [money.payments])
+  const payments = useMemo(() => allPayments.filter(p => !p.voided_at), [allPayments])
+  const cancelledPayments = useMemo(() => allPayments.filter(p => p.voided_at), [allPayments])
+
+  const rentChangesByResident = useMemo(() => {
+    const map = new Map<string, RentChange[]>()
+    for (const change of money.rentChanges) {
+      const list = map.get(change.resident_id) || []
+      list.push({ effective_month: change.effective_month, monthly_rent: change.monthly_rent })
+      map.set(change.resident_id, list)
+    }
+    return map
+  }, [money.rentChanges])
+  const rentChangesFor = useCallback((residentId: string) => rentChangesByResident.get(residentId) || [], [rentChangesByResident])
 
   const expenses = useMemo<Expense[]>(() => {
     const categoryById = new Map(money.expenseCategories.map(c => [c.id, c]))
@@ -357,7 +388,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     }))
   }, [store.products, store.stockLevels])
 
-  const sales = useMemo<Sale[]>(() => {
+  const allSales = useMemo<Sale[]>(() => {
     const productById = new Map(products.map(p => [p.id, p]))
     const itemsBySale = new Map<string, SaleItem[]>()
     for (const item of store.saleItems) {
@@ -370,6 +401,22 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       return { ...rest, total: Number(s.total), sold_by: sold_by_name || 'Staff', items: itemsBySale.get(s.id) || [] }
     })
   }, [store.sales, store.saleItems, products])
+  // Cancelled sales stay on record but never count as sales or as money owed
+  const sales = useMemo(() => allSales.filter(s => !s.voided_at), [allSales])
+  const cancelledSales = useMemo(() => allSales.filter(s => s.voided_at), [allSales])
+
+  // Store account: purchases billed to a resident, less what she has paid against them
+  const storeDueByResident = useMemo(() => {
+    const due = new Map<string, number>()
+    for (const sale of sales) {
+      if (sale.payment_mode === 'on_account' && sale.resident_id) due.set(sale.resident_id, (due.get(sale.resident_id) || 0) + sale.total)
+    }
+    for (const payment of money.storeAccountPayments) {
+      due.set(payment.resident_id, (due.get(payment.resident_id) || 0) - payment.amount)
+    }
+    return due
+  }, [sales, money.storeAccountPayments])
+  const storeDueFor = useCallback((residentId: string) => Math.max(0, storeDueByResident.get(residentId) || 0), [storeDueByResident])
 
   const stockPurchases = useMemo<StockPurchase[]>(() => {
     const productById = new Map(products.map(p => [p.id, p]))
@@ -433,7 +480,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
 
   // ───────────────────────────── Computed summaries ─────────────────────────────
 
-  const dashboardStats = useMemo<DashboardStats>(() => {
+  const baseDashboardStats = useMemo<DashboardStats>(() => {
     const count = (status: BedStatus) => beds.filter(b => b.status === status).length
     const activeResidents = residents.filter(r => r.status === 'active' || r.status === 'notice')
     const month = currentMonthIST()
@@ -445,7 +492,8 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       reserved: count('reserved'),
       maintenance: count('maintenance'),
       pending_applications: applications.filter(a => a.status === 'pending_approval' || a.status === 'submitted' || a.status === 'under_review').length,
-      rent_due_this_month: activeResidents.reduce((sum, r) => sum + r.monthly_rent, 0),
+      // filled in below from the rent ledger
+      rent_due_this_month: 0,
       rent_collected_this_month: payments.filter(p => p.period_month === month).reduce((sum, p) => sum + p.amount, 0),
       total_residents: activeResidents.length,
       inside_hostel: attendanceStats.insideHostel,
@@ -457,25 +505,59 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     }
   }, [beds, rooms, roomTypes, applications, residents, payments, attendanceStats])
 
+  // What every staying resident owes, month by month, worked out by the same ledger the checkout uses
   const rentDueList = useMemo<RentDueView[]>(() => {
     const month = currentMonthIST()
+    const today = todayIST()
     return residents.filter(r => r.status === 'active' || r.status === 'notice').map(r => {
-      const paid = payments.filter(p => p.resident_id === r.id && p.period_month === month).reduce((sum, p) => sum + p.amount, 0)
-      const storeDues = sales.filter(s => s.resident_id === r.id && s.payment_mode === 'on_account').reduce((sum, s) => sum + s.total, 0)
+      const ledger = buildRentLedger({
+        checkInDate: r.check_in_date,
+        uptoDate: today < r.check_in_date ? r.check_in_date : today,
+        leaving: false,
+        monthlyRent: r.monthly_rent,
+        rentChanges: rentChangesFor(r.id),
+        rule: checkoutRentRule,
+        payments: payments.filter(p => p.resident_id === r.id),
+      })
+      const thisMonth = ledger.find(row => row.month === month)
+      const rentBalance = ledgerOwed(ledger)
+      const monthsOwed = ledger.filter(row => row.balance > 0).map(row => ({ month: row.month, label: row.label, balance: row.balance }))
+      const storeDues = storeDueFor(r.id)
       return {
         resident_id: r.id,
         resident_name: r.application?.full_name || 'Unknown',
         room_no: r.bed?.room?.room_no || '—',
         bed_label: r.bed?.bed_label || '—',
         period_month: month,
-        rent_due: r.monthly_rent,
-        paid,
-        balance: Math.max(0, r.monthly_rent - paid) + storeDues,
+        rent_due: thisMonth?.rent_due ?? 0,
+        paid: thisMonth?.amount_paid ?? 0,
+        rent_balance: rentBalance,
+        arrears: rentBalance - (thisMonth?.balance ?? 0),
+        months_owed: monthsOwed,
+        balance: rentBalance + storeDues,
         store_dues: storeDues,
         phone: r.application?.phone || '',
       }
     })
-  }, [residents, payments, sales])
+  }, [residents, payments, rentChangesFor, storeDueFor, checkoutRentRule])
+
+  // This month's rent target: what staying residents owe for the month, plus rent already collected
+  // for it from residents who have since left
+  const dashboardStats = useMemo<DashboardStats>(() => {
+    const month = currentMonthIST()
+    const staying = new Set(rentDueList.map(d => d.resident_id))
+    const dueFromStaying = rentDueList.reduce((sum, d) => sum + d.rent_due, 0)
+    const collectedFromLeft = payments
+      .filter(p => p.period_month === month && !staying.has(p.resident_id))
+      .reduce((sum, p) => sum + p.amount, 0)
+    return { ...baseDashboardStats, rent_due_this_month: dueFromStaying + collectedFromLeft }
+  }, [baseDashboardStats, rentDueList, payments])
+
+  // Refundable advances held for residents who are staying. This money sits in the cash accounts
+  // but is owed back, so it is shown apart from income.
+  const advancesHeld = useMemo(() => residents
+    .filter(r => (r.status === 'active' || r.status === 'notice') && r.advance_received !== false)
+    .reduce((sum, r) => sum + (r.deposit_amount || 0), 0), [residents])
 
   // ───────────────────────────── Operations ─────────────────────────────
 
@@ -583,9 +665,35 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     await refresh('money')
   }, [refresh])
 
-  const updateExpenseStatus = useCallback(async (id: string, status: 'approved' | 'rejected') => {
-    await api.setExpenseStatus(id, status)
+  const cancelPayment = useCallback(async (paymentId: string, reason: string) => {
+    await api.voidRentPayment(paymentId, reason)
     await refresh('money')
+  }, [refresh])
+
+  const cancelExpense = useCallback(async (expenseId: string, reason: string) => {
+    await api.cancelExpense(expenseId, reason)
+    await refresh('money')
+  }, [refresh])
+
+  const settleStoreAccount = useCallback(async (residentId: string, amount: number, mode: 'cash' | 'UPI', reference?: string | null) => {
+    const left = await api.settleStoreAccount(residentId, amount, mode, reference || null)
+    await refresh('money')
+    return Number(left) || 0
+  }, [refresh])
+
+  const cancelSale = useCallback(async (saleId: string, reason: string) => {
+    await api.voidSale(saleId, reason)
+    await refresh('store', 'money')
+  }, [refresh])
+
+  const changeResidentRent = useCallback(async (residentId: string, newRent: number, effectiveMonth: string) => {
+    await api.changeResidentRent(residentId, newRent, effectiveMonth)
+    await refresh('core', 'money')
+  }, [refresh])
+
+  const setResidentNotice = useCallback(async (residentId: string, onNotice: boolean, expectedDate?: string | null) => {
+    await api.setResidentNotice(residentId, onNotice, expectedDate || null)
+    await refresh('core')
   }, [refresh])
 
   const topUpCash = useCallback(async (targetAccountId: string, amount: number, sourceAccountId?: string, note?: string) => {
@@ -722,11 +830,12 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     checkoutReceipts: money.checkoutReceipts,
     checkoutRentRule, setCheckoutRentRule, accountByKind,
     attendanceLogs, attendanceStats, recordAttendanceMovement, getResidentAttendanceStatus,
-    dashboardStats, rentDueList,
+    dashboardStats, rentDueList, cancelledPayments, cancelledSales,
+    storeAccountPayments: money.storeAccountPayments, storeDueFor, rentChangesFor, advancesHeld,
     refreshApplications, loadApplicationDocuments, updateApplicationStatus, updateApplicationDetails,
-    allocateBed, vacateResident, resetResidentPin, markAdvanceReceived, updateBedStatus,
-    addPayment, addExpense, updateExpenseStatus, topUpCash, recordCashCount,
-    addProduct, updateProduct, addVendor, recordSale, recordPurchase, recordStockAdjustment, recordDamageExpiry,
+    allocateBed, vacateResident, resetResidentPin, markAdvanceReceived, changeResidentRent, setResidentNotice, updateBedStatus,
+    addPayment, addExpense, cancelPayment, cancelExpense, settleStoreAccount, topUpCash, recordCashCount,
+    addProduct, updateProduct, addVendor, recordSale, recordPurchase, recordStockAdjustment, recordDamageExpiry, cancelSale,
     updateRoomType, updateRoomConfig, addBedToRoom, removeBedFromRoom, toggleRoomAC,
     addStaff, updateStaff, setStaffPassword, removeStaff,
   }

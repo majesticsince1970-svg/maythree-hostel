@@ -49,7 +49,13 @@ Last updated: 28 November 2026.
   security. Supabase Storage with signed URLs would be a better home when volumes grow.
 - The entrance kiosk runs inside a staff session on the tablet, and verifies resident PINs in the
   browser. Leaving the kiosk requires the staff password.
-- A rent receipt cannot be cancelled from the app; an admin must correct it in the database.
+- A rent receipt, an expense or a store sale can be cancelled by an admin (migration 025). Nothing
+  is deleted: the entry is marked cancelled with a reason and a matching cash book entry reverses
+  the money. Receipts created by a checkout, and entries of residents who have already checked
+  out, cannot be cancelled this way.
+- Rent for every month is worked out in one place (`src/lib/rentLedger.ts`): the dues list, the
+  payment form and the checkout settlement use it, and `record_rent_payment` refuses more than
+  one month's rent for the same month.
 
 ## Migrations
 
@@ -63,5 +69,8 @@ Last updated: 28 November 2026.
 - On the live project `014`–`016` and `018` were never run as separate files: everything they add
   is also created by `021` and `022`, which were applied instead (order used: `021`, `019`, `020`,
   then `022` in four consecutive parts). `017` was never applied there.
+- `023`–`025` were applied to the live project as written (`025` in four consecutive parts).
+  `026` (the real room and bed layout) was not run there: the live rooms and beds had already
+  been corrected by hand and match it.
 - The `staff-admin` Edge Function is deployed with gateway JWT verification off, because it checks
   the caller's session and admin role itself on every request.

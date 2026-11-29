@@ -15,7 +15,9 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { EmptyState } from '@/components/ui/loading'
 import { formatCurrency, formatDate, formatMonth } from '@/lib/utils'
 import type { Resident, ResidentStatus } from '@/types/database'
-import { Search, Eye, EyeOff, Phone, BedDouble, User, CalendarX, KeyRound, UserMinus, Users } from 'lucide-react'
+import { Search, Eye, EyeOff, Phone, BedDouble, User, CalendarX, KeyRound, UserMinus, Users, CalendarClock } from 'lucide-react'
+import { ChangeRentDialog, NoticeDialog } from '@/components/ResidentAccountDialogs'
+import { StoreAccountPaymentDialog } from '@/components/StoreAccountPaymentDialog'
 
 type FilterTab = 'all' | 'active' | 'checked_out'
 
@@ -35,13 +37,21 @@ const statusLabel: Record<ResidentStatus, string> = {
 
 export function ResidentsPage() {
   const navigate = useNavigate()
-  const { residents, payments, rentDueList, resetResidentPin, markAdvanceReceived } = useDemoData()
+  const {
+    residents, payments, rentDueList, resetResidentPin, markAdvanceReceived, setResidentNotice,
+    cashAccounts, accountByKind, rentChangesFor,
+  } = useDemoData()
   const { isAdmin } = useAuth()
   const { run, busy } = useAction()
   const { addToast } = useToast()
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showPin, setShowPin] = useState(false)
+  const [showRentDialog, setShowRentDialog] = useState(false)
+  const [showNoticeDialog, setShowNoticeDialog] = useState(false)
+  const [showStorePay, setShowStorePay] = useState(false)
+  // Which account a late advance is received into; empty means Rent Cash
+  const [advanceAccountId, setAdvanceAccountId] = useState('')
   // Read the live record so a PIN reset or status change shows immediately
   const selected = selectedId ? residents.find(r => r.id === selectedId) || null : null
   const setSelected = (resident: Resident | null) => {
@@ -241,13 +251,38 @@ export function ResidentsPage() {
                 <div><p className="text-muted-foreground">Bed</p><p className="font-medium">{selected.bed?.bed_label}</p></div>
                 <div><p className="text-muted-foreground">Phone</p><p className="font-medium">{selected.application?.phone}</p></div>
                 <div><p className="text-muted-foreground">Check-in</p><p className="font-medium">{formatDate(selected.check_in_date)}</p></div>
-                <div><p className="text-muted-foreground">Monthly Rent</p><p className="font-medium">{formatCurrency(selected.monthly_rent)}</p></div>
+                <div>
+                  <p className="text-muted-foreground">Monthly Rent</p>
+                  <p className="font-medium">
+                    {formatCurrency(selected.monthly_rent)}
+                    {isAdmin && (selected.status === 'active' || selected.status === 'notice') && (
+                      <Button type="button" variant="ghost" size="sm" className="ml-1 h-6 px-1.5 text-xs text-primary" onClick={() => setShowRentDialog(true)}>
+                        Change
+                      </Button>
+                    )}
+                  </p>
+                  {rentChangesFor(selected.id).length > 1 && (
+                    <p className="text-xs text-muted-foreground">
+                      {rentChangesFor(selected.id).map(c => `${formatCurrency(c.monthly_rent)} from ${formatMonth(c.effective_month)}`).join(' · ')}
+                    </p>
+                  )}
+                </div>
                 <div>
                   <p className="text-muted-foreground">Advance (deposit)</p>
                   <p className="font-medium">{formatCurrency(selected.deposit_amount)}</p>
                   {selected.advance_received === false && selected.deposit_amount > 0 && (selected.status === 'active' || selected.status === 'notice') && (
                     <div className="mt-1 flex flex-wrap items-center gap-2">
                       <Badge variant="warning" className="text-[10px]">Not received yet</Badge>
+                      <select
+                        aria-label="Account the advance is received into"
+                        value={advanceAccountId || accountByKind('rent_collection')?.id || ''}
+                        onChange={(e) => setAdvanceAccountId(e.target.value)}
+                        className="h-7 rounded-md border border-input bg-background px-1.5 text-xs"
+                      >
+                        {cashAccounts.filter(a => a.kind === 'rent_collection' || a.kind === 'bank' || a.kind === 'upi').map(a => (
+                          <option key={a.id} value={a.id}>{a.name}</option>
+                        ))}
+                      </select>
                       <Button
                         type="button"
                         size="sm"
@@ -255,8 +290,10 @@ export function ResidentsPage() {
                         className="h-7 text-xs"
                         disabled={busy}
                         onClick={async () => {
-                          const result = await run(() => markAdvanceReceived(selected.id), 'Advance not recorded')
-                          if (result.ok) addToast({ type: 'success', title: 'Advance recorded', description: `${formatCurrency(selected.deposit_amount)} added to Rent Cash.` })
+                          const accountId = advanceAccountId || accountByKind('rent_collection')?.id
+                          const accountName = cashAccounts.find(a => a.id === accountId)?.name || 'Rent Cash'
+                          const result = await run(() => markAdvanceReceived(selected.id, accountId), 'Advance not recorded')
+                          if (result.ok) addToast({ type: 'success', title: 'Advance recorded', description: `${formatCurrency(selected.deposit_amount)} added to ${accountName}.` })
                         }}
                       >
                         Mark as received
@@ -314,6 +351,38 @@ export function ResidentsPage() {
                 )}
               </div>
 
+              {selected.status === 'notice' && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+                  <CalendarClock className="mt-0.5 h-4 w-4 shrink-0" />
+                  <p>
+                    On notice{selected.notice_given_on ? ` since ${formatDate(selected.notice_given_on)}` : ''}
+                    {selected.expected_checkout_date ? ` · expected to leave on ${formatDate(selected.expected_checkout_date)}` : ''}.
+                    She keeps her bed until she is checked out.
+                  </p>
+                </div>
+              )}
+
+              {(() => {
+                const due = rentDueList.find(d => d.resident_id === selected.id)
+                if (!due || due.balance <= 0) return null
+                return (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-3">
+                    <p className="font-semibold text-red-900">Owes {formatCurrency(due.balance)}</p>
+                    <ul className="mt-1 space-y-0.5 text-xs text-red-900/80">
+                      {due.months_owed.map(m => <li key={m.month}>{m.label}: {formatCurrency(m.balance)} rent unpaid</li>)}
+                      {(due.store_dues || 0) > 0 && (
+                        <li className="flex flex-wrap items-center gap-2">
+                          Store account: {formatCurrency(due.store_dues || 0)}
+                          <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => setShowStorePay(true)}>
+                            Record store payment
+                          </Button>
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+                )
+              })()}
+
               <div className="border-t pt-3">
                 <p className="font-semibold mb-2">Payment History</p>
                 {getResidentPayments(selected.id).length === 0 ? (
@@ -348,6 +417,24 @@ export function ResidentsPage() {
                 >
                   WhatsApp
                 </a>
+                {selected.status === 'active' && (
+                  <Button variant="outline" className="w-full" onClick={() => setShowNoticeDialog(true)}>
+                    <CalendarClock className="h-4 w-4 mr-1.5" /> Put on notice
+                  </Button>
+                )}
+                {selected.status === 'notice' && (
+                  <Button
+                    variant="outline"
+                    className="w-full"
+                    disabled={busy}
+                    onClick={async () => {
+                      const result = await run(() => setResidentNotice(selected.id, false), 'Notice not changed')
+                      if (result.ok) addToast({ type: 'success', title: 'Taken off notice', description: `${selected.application?.full_name || 'She'} is staying.` })
+                    }}
+                  >
+                    <CalendarClock className="h-4 w-4 mr-1.5" /> Take off notice
+                  </Button>
+                )}
                 {(selected.status === 'active' || selected.status === 'notice') && (
                   <Button
                     variant="destructive"
@@ -367,6 +454,21 @@ export function ResidentsPage() {
           </>
         )}
       </Dialog>
+
+      {selected && (
+        <>
+          <ChangeRentDialog open={showRentDialog} onClose={() => setShowRentDialog(false)} resident={selected} />
+          <NoticeDialog open={showNoticeDialog} onClose={() => setShowNoticeDialog(false)} resident={selected} />
+          {showStorePay && (
+            <StoreAccountPaymentDialog
+              open
+              onClose={() => setShowStorePay(false)}
+              residentId={selected.id}
+              residentName={selected.application?.full_name || 'This resident'}
+            />
+          )}
+        </>
+      )}
     </div>
   )
 }

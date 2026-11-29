@@ -16,7 +16,9 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { EmptyState } from '@/components/ui/loading'
 import { useToast } from '@/components/ui/toast'
 import { formatCurrency, formatDate, todayIST, currentMonthIST } from '@/lib/utils'
-import { Plus, CheckCircle, XCircle, Download, Search } from 'lucide-react'
+import { Plus, XCircle, Download, Search } from 'lucide-react'
+import { CancelEntryDialog } from '@/components/CancelEntryDialog'
+import type { Expense } from '@/types/database'
 import { exportToCsv } from '@/lib/csv'
 
 const expenseSchema = z.object({
@@ -33,13 +35,14 @@ type ExpenseFormData = z.infer<typeof expenseSchema>
 
 
 export function ExpensesPage() {
-  const { expenses, expenseCategories, vendors, cashAccounts, addExpense, updateExpenseStatus } = useDemoData()
+  const { expenses, expenseCategories, vendors, cashAccounts, addExpense, cancelExpense } = useDemoData()
   const { profile, isAdmin } = useAuth()
   const { addToast } = useToast()
   const [showForm, setShowForm] = useState(false)
   const [filterMonth, setFilterMonth] = useState(currentMonthIST())
   const [filterCategory, setFilterCategory] = useState('all')
   const [search, setSearch] = useState('')
+  const [cancelTarget, setCancelTarget] = useState<Expense | null>(null)
 
   const form = useForm<ExpenseFormData>({
     resolver: zodResolver(expenseSchema),
@@ -61,7 +64,8 @@ export function ExpensesPage() {
       .sort((a, b) => b.expense_date.localeCompare(a.expense_date))
   }, [expenses, filterMonth, filterCategory, search])
 
-  const monthTotal = filtered.reduce((s, e) => s + e.amount, 0)
+  // Cancelled expenses stay in the list but never count towards a total
+  const monthTotal = filtered.filter(e => e.status !== 'rejected').reduce((s, e) => s + e.amount, 0)
   const errors = form.formState.errors
   const { run } = useAction()
 
@@ -69,7 +73,7 @@ export function ExpensesPage() {
     return expenseCategories.map(c => ({
       category: c.name,
       total: expenses
-        .filter(e => (!filterMonth || e.expense_date.startsWith(filterMonth)) && e.category_id === c.id)
+        .filter(e => e.status !== 'rejected' && (!filterMonth || e.expense_date.startsWith(filterMonth)) && e.category_id === c.id)
         .reduce((s, e) => s + e.amount, 0),
     })).filter(c => c.total > 0).sort((a, b) => b.total - a.total)
   }, [expenses, expenseCategories, filterMonth])
@@ -119,7 +123,8 @@ export function ExpensesPage() {
       'Amount (INR)': exp.amount,
       'Paid From': exp.paid_from.replace('_', ' ').toUpperCase(),
       'Bill No': exp.bill_no || '—',
-      'Status': exp.status.toUpperCase(),
+      'Status': exp.status === 'rejected' ? 'CANCELLED' : 'RECORDED',
+      'Cancel Reason': exp.cancel_reason || '',
     }))
     exportToCsv(exportData, `expenses_${filterMonth || 'all'}_${todayIST()}`)
     addToast({ type: 'success', title: 'Export generated', description: `Exported ${filtered.length} expense record(s) to CSV.` })
@@ -203,7 +208,7 @@ export function ExpensesPage() {
             </TableHeader>
             <TableBody>
               {filtered.map((exp) => (
-                <TableRow key={exp.id}>
+                <TableRow key={exp.id} className={exp.status === 'rejected' ? 'opacity-60' : undefined}>
                   <TableCell className="whitespace-nowrap">{formatDate(exp.expense_date)}</TableCell>
                   <TableCell><Badge variant="outline">{exp.category?.name || '—'}</Badge></TableCell>
                   <TableCell className="font-medium">
@@ -211,36 +216,30 @@ export function ExpensesPage() {
                     {exp.bill_no && <span className="block text-xs text-muted-foreground">Bill: {exp.bill_no}</span>}
                   </TableCell>
                   <TableCell>{exp.vendor?.name || '—'}</TableCell>
-                  <TableCell className="font-bold text-foreground">{formatCurrency(exp.amount)}</TableCell>
+                  <TableCell className={`font-bold text-foreground ${exp.status === 'rejected' ? 'line-through' : ''}`}>{formatCurrency(exp.amount)}</TableCell>
                   <TableCell className="capitalize text-xs">{exp.paid_from.replace('_', ' ')}</TableCell>
                   <TableCell>
-                    <Badge variant="success">
-                      Approved
-                    </Badge>
+                    {exp.status === 'rejected' ? (
+                      <div>
+                        <Badge variant="destructive">Cancelled</Badge>
+                        {exp.cancel_reason && <span className="mt-0.5 block max-w-[14rem] text-xs text-muted-foreground">{exp.cancel_reason}</span>}
+                      </div>
+                    ) : (
+                      <Badge variant="success">Recorded</Badge>
+                    )}
                   </TableCell>
                   {isAdmin && (
                     <TableCell className="text-right">
-                      {exp.status === 'recorded' && (
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8 text-green-600 hover:bg-green-50"
-                            onClick={async () => { if ((await run(() => updateExpenseStatus(exp.id, 'approved'))).ok) addToast({ type: 'success', title: 'Expense approved' }) }}
-                            title="Approve expense"
-                          >
-                            <CheckCircle className="h-4 w-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8 text-destructive hover:bg-destructive/10"
-                            onClick={async () => { if ((await run(() => updateExpenseStatus(exp.id, 'rejected'))).ok) addToast({ type: 'info', title: 'Expense rejected' }) }}
-                            title="Reject expense"
-                          >
-                            <XCircle className="h-4 w-4" />
-                          </Button>
-                        </div>
+                      {exp.status !== 'rejected' && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="text-destructive hover:bg-destructive/10"
+                          onClick={() => setCancelTarget(exp)}
+                          aria-label={`Cancel expense ${exp.description}`}
+                        >
+                          <XCircle className="h-4 w-4" /> Cancel
+                        </Button>
                       )}
                     </TableCell>
                   )}
@@ -250,6 +249,25 @@ export function ExpensesPage() {
           </Table>
         )}
       </Card>
+
+      <CancelEntryDialog
+        open={!!cancelTarget}
+        onClose={() => setCancelTarget(null)}
+        title="Cancel this expense?"
+        description={cancelTarget ? (
+          <>
+            {formatCurrency(cancelTarget.amount)} for “{cancelTarget.description}” will be marked as cancelled and the money put back
+            into the account it was paid from. The entry stays in the list so the correction can be seen later.
+          </>
+        ) : null}
+        confirmLabel="Cancel expense"
+        onConfirm={async (reason) => {
+          if (!cancelTarget) return false
+          const result = await run(() => cancelExpense(cancelTarget.id, reason), 'Expense not cancelled')
+          if (result.ok) addToast({ type: 'success', title: 'Expense cancelled', description: `${formatCurrency(cancelTarget.amount)} is back in the account.` })
+          return result.ok
+        }}
+      />
 
       {/* Add Expense Dialog */}
       <Dialog open={showForm} onClose={() => setShowForm(false)}>
