@@ -148,8 +148,8 @@ export function RoomsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-lg flex items-center gap-2">
-            <Layers className="h-5 w-5" /> Floor 2 — {twinRoomType?.name || 'Twin Sharing'} (201–219)
-            <Badge variant="outline" className="ml-auto">{formatCurrency(twinRoomType?.rent_per_head || 8000)}/head</Badge>
+            <Layers className="h-5 w-5" /> Floor 2 — {singleRoomType?.name || 'Single Room'} (201–219) · 204 Three Sharing
+            <Badge variant="outline" className="ml-auto">{formatCurrency(singleRoomType?.rent_per_head || 10000)}/head</Badge>
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -161,8 +161,8 @@ export function RoomsPage() {
       <Card>
         <CardHeader>
           <CardTitle className="text-lg flex items-center gap-2">
-            <Layers className="h-5 w-5" /> Floor 3 — {singleRoomType?.name || 'Single Room'} (301–319)
-            <Badge variant="outline" className="ml-auto">{formatCurrency(singleRoomType?.rent_per_head || 10000)}/head</Badge>
+            <Layers className="h-5 w-5" /> Floor 3 — {twinRoomType?.name || 'Twin Sharing'} (301–319) · 304, 307 Three Sharing
+            <Badge variant="outline" className="ml-auto">{formatCurrency(twinRoomType?.rent_per_head || 8000)}/head</Badge>
           </CardTitle>
         </CardHeader>
         <CardContent>
