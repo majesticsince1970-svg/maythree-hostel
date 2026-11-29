@@ -181,6 +181,8 @@ export interface Payment {
   reference: string | null
   received_by: string
   receipt_no: string
+  /** Set when the rent was settled as part of a checkout (taken from the advance or collected with it) */
+  checkout_receipt_no?: string | null
   resident?: Resident
 }
 

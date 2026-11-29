@@ -1064,6 +1064,9 @@ export function VacateResidentManager() {
                 <li>Resident status &rarr; <strong>Vacated</strong></li>
                 <li>Entrance PIN &rarr; <strong>Deactivated</strong></li>
                 <li>Cash Book entry posted: <strong>{settlementType === 'refund' ? 'Cash OUT' : 'Cash IN'} ({formatCurrency(absoluteSettlementAmount)})</strong></li>
+                {totalRentDue > 0 && (
+                  <li>Rent receipt recorded for the rent settled here: <strong>{formatCurrency(totalRentDue)}</strong></li>
+                )}
                 <li>Official Checkout Receipt generated with unique sequential number</li>
               </ul>
             </div>
