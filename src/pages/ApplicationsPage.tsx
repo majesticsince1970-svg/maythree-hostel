@@ -183,7 +183,7 @@ export function ApplicationsPage() {
       full_name: app.full_name,
       phone: app.phone,
       email: app.email || '',
-      dob: app.dob,
+      dob: app.dob || '',
       permanent_address: app.permanent_address,
       occupation: app.occupation,
       institution_or_employer: app.institution_or_employer,
@@ -616,7 +616,7 @@ export function ApplicationsPage() {
             <div className="space-y-4 text-xs max-h-[65vh] overflow-y-auto pr-1">
               {/* Profile Grid */}
               <div className="grid grid-cols-2 gap-3 p-3 bg-muted/30 rounded-xl border">
-                <div><span className="text-muted-foreground block text-[10px]">DOB</span><strong className="text-foreground">{selectedApp.dob}</strong></div>
+                <div><span className="text-muted-foreground block text-[10px]">DOB</span><strong className="text-foreground">{selectedApp.dob ? formatDate(selectedApp.dob) : 'Not recorded'}</strong></div>
                 <div><span className="text-muted-foreground block text-[10px]">Phone</span><strong className="text-foreground">{selectedApp.phone}</strong></div>
                 {selectedApp.email && <div><span className="text-muted-foreground block text-[10px]">Email</span><strong className="text-foreground">{selectedApp.email}</strong></div>}
                 <div><span className="text-muted-foreground block text-[10px]">ID Proof</span><strong className="text-foreground">{selectedApp.id_proof_type}: {selectedApp.id_proof_no}</strong></div>

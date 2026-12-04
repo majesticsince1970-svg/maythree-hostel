@@ -58,7 +58,8 @@ export interface Application {
   id: string
   ref_no: string
   full_name: string
-  dob: string
+  /** Empty for residents brought in from the paper register without a usable date of birth */
+  dob: string | null
   phone: string
   email: string | null
   permanent_address: string

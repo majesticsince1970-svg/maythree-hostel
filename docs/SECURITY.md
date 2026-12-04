@@ -72,5 +72,9 @@ Last updated: 28 November 2026.
 - `023`–`025` were applied to the live project as written (`025` in four consecutive parts).
   `026` (the real room and bed layout) was not run there: the live rooms and beds had already
   been corrected by hand and match it.
+- `027` adds `import_register_resident()`, used once to bring in the residents who were already
+  staying (register of 30 Nov 2026). It cannot be called through the API. The residents' details
+  were passed to it directly and are not stored in this repository. Rent paid before the app is
+  kept as receipts numbered `REG-…` with no cash book lines.
 - The `staff-admin` Edge Function is deployed with gateway JWT verification off, because it checks
   the caller's session and admin role itself on every request.
