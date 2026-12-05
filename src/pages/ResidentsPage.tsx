@@ -14,8 +14,9 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { EmptyState } from '@/components/ui/loading'
 import { formatCurrency, formatDate, formatMonth } from '@/lib/utils'
-import type { Resident, ResidentStatus } from '@/types/database'
-import { Search, Eye, EyeOff, Phone, BedDouble, User, CalendarX, KeyRound, UserMinus, Users, CalendarClock } from 'lucide-react'
+import type { Payment, Resident, ResidentStatus } from '@/types/database'
+import { Search, Eye, EyeOff, Phone, BedDouble, User, CalendarX, KeyRound, UserMinus, Users, CalendarClock, Trash2 } from 'lucide-react'
+import { CancelEntryDialog } from '@/components/CancelEntryDialog'
 import { ChangeRentDialog, NoticeDialog } from '@/components/ResidentAccountDialogs'
 import { StoreAccountPaymentDialog } from '@/components/StoreAccountPaymentDialog'
 
@@ -39,7 +40,7 @@ export function ResidentsPage() {
   const navigate = useNavigate()
   const {
     residents, payments, rentDueList, resetResidentPin, markAdvanceReceived, setResidentNotice,
-    cashAccounts, accountByKind, rentChangesFor,
+    cashAccounts, accountByKind, rentChangesFor, deletePayment,
   } = useDemoData()
   const { isAdmin } = useAuth()
   const { run, busy } = useAction()
@@ -50,6 +51,7 @@ export function ResidentsPage() {
   const [showRentDialog, setShowRentDialog] = useState(false)
   const [showNoticeDialog, setShowNoticeDialog] = useState(false)
   const [showStorePay, setShowStorePay] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<Payment | null>(null)
   // Which account a late advance is received into; empty means Rent Cash
   const [advanceAccountId, setAdvanceAccountId] = useState('')
   // Read the live record so a PIN reset or status change shows immediately
@@ -269,7 +271,7 @@ export function ResidentsPage() {
                 </div>
                 <div>
                   <p className="text-muted-foreground">Advance (deposit)</p>
-                  <p className="font-medium">{formatCurrency(selected.deposit_amount)}</p>
+                  <p className="font-medium">{selected.deposit_amount > 0 ? formatCurrency(selected.deposit_amount) : 'No advance taken'}</p>
                   {selected.advance_received === false && selected.deposit_amount > 0 && (selected.status === 'active' || selected.status === 'notice') && (
                     <div className="mt-1 flex flex-wrap items-center gap-2">
                       <Badge variant="warning" className="text-[10px]">Not received yet</Badge>
@@ -384,7 +386,7 @@ export function ResidentsPage() {
               })()}
 
               <div className="border-t pt-3">
-                <p className="font-semibold mb-2">Payment History</p>
+                <p className="font-semibold mb-2">Rent records</p>
                 {getResidentPayments(selected.id).length === 0 ? (
                   <p className="text-muted-foreground">No payments recorded</p>
                 ) : (
@@ -395,7 +397,21 @@ export function ResidentsPage() {
                           <p className="font-medium">{formatMonth(pay.period_month)}</p>
                           <p className="text-xs text-muted-foreground">{formatDate(pay.paid_on)} · {pay.mode} · {pay.receipt_no}</p>
                         </div>
-                        <p className="font-semibold">{formatCurrency(pay.amount)}</p>
+                        <div className="flex items-center gap-1">
+                          <p className="font-semibold">{formatCurrency(pay.amount)}</p>
+                          {isAdmin && !pay.checkout_receipt_no && (selected.status === 'active' || selected.status === 'notice') && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-destructive hover:bg-destructive/10"
+                              onClick={() => setDeleteTarget(pay)}
+                              aria-label={`Delete rent record ${pay.receipt_no}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -454,6 +470,27 @@ export function ResidentsPage() {
           </>
         )}
       </Dialog>
+
+      <CancelEntryDialog
+        open={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        reasonRequired={false}
+        title={deleteTarget ? `Delete rent record ${deleteTarget.receipt_no}?` : 'Delete rent record?'}
+        description={deleteTarget ? (
+          <>
+            Are you sure you want to delete this record? This will recalculate the resident's balance:{' '}
+            {formatCurrency(deleteTarget.amount)} for {formatMonth(deleteTarget.period_month)} will show as unpaid again, and any
+            money this receipt put into an account is taken back out.
+          </>
+        ) : null}
+        confirmLabel="Delete record"
+        onConfirm={async (reason) => {
+          if (!deleteTarget) return false
+          const result = await run(() => deletePayment(deleteTarget.id, reason), 'Record not deleted')
+          if (result.ok) addToast({ type: 'success', title: 'Rent record deleted', description: `${deleteTarget.receipt_no} no longer counts as rent paid. Her balance has been recalculated.` })
+          return result.ok
+        }}
+      />
 
       {selected && (
         <>

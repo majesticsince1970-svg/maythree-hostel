@@ -51,6 +51,7 @@ export function SettingsPage() {
     addStaff, updateStaff, removeStaff, setStaffPassword,
     updateRoomConfig, addBedToRoom, removeBedFromRoom, toggleRoomAC,
     checkoutRentRule, setCheckoutRentRule,
+    requireAdvanceOnAdmission, setRequireAdvanceOnAdmission,
   } = useDemoData()
   const { addToast } = useToast()
   const { profile } = useAuth()
@@ -324,7 +325,7 @@ export function SettingsPage() {
           <TabsTrigger value="rooms">Room Types & Rents</TabsTrigger>
           <TabsTrigger value="room_config">Room Config</TabsTrigger>
           <TabsTrigger value="staff">Staff Accounts</TabsTrigger>
-          <TabsTrigger value="checkout_rules">Checkout Rules</TabsTrigger>
+          <TabsTrigger value="checkout_rules">Admission & Checkout Rules</TabsTrigger>
           <TabsTrigger value="qr">QR Code</TabsTrigger>
         </TabsList>
 
@@ -539,6 +540,53 @@ export function SettingsPage() {
 
         {/* Checkout Settlement Rules */}
         <TabsContent value="checkout_rules">
+          <Card className="mt-4">
+            <CardHeader>
+              <CardTitle className="text-lg flex items-center gap-2">
+                <Settings className="h-5 w-5 text-primary" /> Admission Rules
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <p id="require-advance-label" className="text-sm font-semibold">Require Advance Payment on Admission</p>
+                  <p id="require-advance-help" className="mt-1 text-xs text-muted-foreground">
+                    {requireAdvanceOnAdmission
+                      ? 'On: a resident cannot be admitted without an advance amount.'
+                      : 'Off: the advance is optional. A resident can be admitted with no advance, and it shows as “No advance taken”.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={requireAdvanceOnAdmission}
+                  aria-labelledby="require-advance-label"
+                  aria-describedby="require-advance-help"
+                  disabled={busy}
+                  onClick={async () => {
+                    const next = !requireAdvanceOnAdmission
+                    if ((await run(() => setRequireAdvanceOnAdmission(next), 'Setting not changed')).ok) {
+                      addToast({
+                        type: 'success',
+                        title: next ? 'Advance is now required' : 'Advance is now optional',
+                        description: next ? 'New admissions need an advance amount.' : 'New admissions can be completed without an advance.',
+                      })
+                    }
+                  }}
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-60 ${
+                    requireAdvanceOnAdmission ? 'bg-primary' : 'bg-muted-foreground/30'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                      requireAdvanceOnAdmission ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </CardContent>
+          </Card>
+
           <Card className="mt-4">
             <CardHeader>
               <CardTitle className="text-lg flex items-center gap-2">

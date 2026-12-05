@@ -21,7 +21,7 @@ import { printIsolatedReceipt } from '@/lib/printUtils'
 import { numberToWordsINR } from '@/lib/numberToWords'
 import {
   Plus, Phone, MessageCircle, Printer, Search, IndianRupee,
-  Download, Banknote, CreditCard, Landmark, ShoppingBag, XCircle
+  Download, Banknote, CreditCard, Landmark, ShoppingBag, Trash2
 } from 'lucide-react'
 import type { Payment, RentBreakdownItem } from '@/types/database'
 import { buildRentLedger } from '@/lib/rentLedger'
@@ -53,7 +53,7 @@ type PaymentFormData = z.infer<typeof paymentSchema>
 
 export function PaymentsPage() {
   const {
-    payments, cancelledPayments, residents, rentDueList, sales, cashAccounts, addPayment, cancelPayment,
+    payments, deletedPayments, residents, rentDueList, sales, cashAccounts, addPayment, deletePayment,
     rentChangesFor, checkoutRentRule,
   } = useDemoData()
   const { profile, isAdmin } = useAuth()
@@ -66,7 +66,7 @@ export function PaymentsPage() {
   const [overpayment, setOverpayment] = useState<{ data: PaymentFormData; balance: number } | null>(null)
   const lastPrefillKey = useRef('')
   const [saving, setSaving] = useState(false)
-  const [cancelTarget, setCancelTarget] = useState<Payment | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<Payment | null>(null)
   const [storePayFor, setStorePayFor] = useState<{ id: string; name: string } | null>(null)
 
   const currentMonth = currentMonthIST()
@@ -154,8 +154,8 @@ export function PaymentsPage() {
 
   // Filter payments by search and active tab
   const activePayments = useMemo(() => {
-    // Cancelled receipts are shown under "All" so a correction can always be traced
-    let list = [...payments, ...(tab === 'all' ? cancelledPayments : [])].sort((a, b) => b.paid_on.localeCompare(a.paid_on) || b.receipt_no.localeCompare(a.receipt_no))
+    // Deleted receipts are kept for the record and listed only under their own admin tab
+    let list = [...(tab === 'deleted' ? deletedPayments : payments)].sort((a, b) => b.paid_on.localeCompare(a.paid_on) || b.receipt_no.localeCompare(a.receipt_no))
 
     if (tab === 'bank') list = list.filter(p => p.mode === 'bank')
     else if (tab === 'upi') list = list.filter(p => p.mode === 'UPI')
@@ -175,7 +175,7 @@ export function PaymentsPage() {
     }
 
     return list
-  }, [payments, cancelledPayments, tab, search, residents])
+  }, [payments, deletedPayments, tab, search, residents])
 
   // Every store sale, however it was paid
   const storeSalesEntries = useMemo(() => {
@@ -286,7 +286,7 @@ export function PaymentsPage() {
         'Reference No': p.reference || '—',
         'Paid Date': p.paid_on,
         'Received By': p.received_by,
-        'Status': p.voided_at ? `CANCELLED: ${p.void_reason || ''}` : 'VALID',
+        'Status': p.voided_at ? `DELETED: ${p.void_reason || ''}` : 'VALID',
       }
     })
 
@@ -321,7 +321,7 @@ export function PaymentsPage() {
                 <TableRow key={pay.id} className={pay.voided_at ? 'opacity-60' : undefined}>
                   <TableCell className="font-mono font-bold text-xs">
                     {pay.receipt_no}
-                    {pay.voided_at && <Badge variant="destructive" className="ml-2">Cancelled</Badge>}
+                    {pay.voided_at && <Badge variant="destructive" className="ml-2">Deleted</Badge>}
                   </TableCell>
                   <TableCell className="font-semibold text-foreground">{res?.application?.full_name || '—'}</TableCell>
                   <TableCell className="text-xs">Room {res?.bed?.room?.room_no || '—'} ({res?.bed?.bed_label || '—'})</TableCell>
@@ -333,7 +333,7 @@ export function PaymentsPage() {
                     </Badge>
                   </TableCell>
                   <TableCell className="text-muted-foreground text-xs font-mono">
-                    {pay.voided_at ? `Cancelled: ${pay.void_reason || 'no reason given'}` : pay.reference || '—'}
+                    {pay.voided_at ? `${pay.void_reason || 'Deleted'}${pay.voided_by_name && !(pay.void_reason || '').includes(pay.voided_by_name) ? ` · ${pay.voided_by_name}` : ''}` : pay.reference || '—'}
                   </TableCell>
                   <TableCell className="text-xs whitespace-nowrap">{formatDate(pay.paid_on)}</TableCell>
                   <TableCell className="text-right">
@@ -351,10 +351,10 @@ export function PaymentsPage() {
                         variant="ghost"
                         size="icon"
                         className="text-destructive hover:bg-destructive/10"
-                        onClick={() => setCancelTarget(pay)}
-                        aria-label={`Cancel receipt ${pay.receipt_no}`}
+                        onClick={() => setDeleteTarget(pay)}
+                        aria-label={`Delete receipt ${pay.receipt_no}`}
                       >
-                        <XCircle className="h-4 w-4" />
+                        <Trash2 className="h-4 w-4" />
                       </Button>
                     )}
                   </TableCell>
@@ -431,6 +431,9 @@ export function PaymentsPage() {
             <TabsTrigger value="upi">UPI</TabsTrigger>
             <TabsTrigger value="cash_rent">Rent cash</TabsTrigger>
             <TabsTrigger value="cash_store">Store sales</TabsTrigger>
+            {isAdmin && deletedPayments.length > 0 && (
+              <TabsTrigger value="deleted">Deleted ({deletedPayments.length})</TabsTrigger>
+            )}
           </TabsList>
           {tab !== 'defaulters' && (
             <div className="relative w-full lg:w-72">
@@ -450,6 +453,14 @@ export function PaymentsPage() {
         <TabsContent value="bank" className="mt-4">{renderPaymentTable(activePayments)}</TabsContent>
         <TabsContent value="upi" className="mt-4">{renderPaymentTable(activePayments)}</TabsContent>
         <TabsContent value="cash_rent" className="mt-4">{renderPaymentTable(activePayments)}</TabsContent>
+        {isAdmin && (
+          <TabsContent value="deleted" className="mt-4">
+            <p className="mb-3 text-sm text-muted-foreground">
+              Deleted receipts are kept here for the record. They do not count as rent paid, and any money they brought in was taken back out of the cash book.
+            </p>
+            {renderPaymentTable(activePayments)}
+          </TabsContent>
+        )}
 
         {/* Store Counter Cash Ledger */}
         <TabsContent value="cash_store" className="mt-4">
@@ -569,24 +580,26 @@ export function PaymentsPage() {
       </Tabs>
 
       <CancelEntryDialog
-        open={!!cancelTarget}
-        onClose={() => setCancelTarget(null)}
-        title={cancelTarget ? `Cancel receipt ${cancelTarget.receipt_no}?` : 'Cancel receipt?'}
-        description={cancelTarget ? (
+        open={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        reasonRequired={false}
+        title={deleteTarget ? `Delete receipt ${deleteTarget.receipt_no}?` : 'Delete receipt?'}
+        description={deleteTarget ? (
           <>
-            {formatCurrency(cancelTarget.amount)} for {formatMonth(cancelTarget.period_month)} will be marked as cancelled and taken back
-            out of the account it went into. The month will show as unpaid again. The receipt stays on record.
+            Are you sure you want to delete this record? This will recalculate the resident's balance:{' '}
+            {formatCurrency(deleteTarget.amount)} for {formatMonth(deleteTarget.period_month)} will show as unpaid again, and any
+            money this receipt put into an account is taken back out. The receipt is kept under “Deleted” for the record.
           </>
         ) : null}
-        confirmLabel="Cancel receipt"
+        confirmLabel="Delete receipt"
         onConfirm={async (reason) => {
-          if (!cancelTarget) return false
+          if (!deleteTarget) return false
           try {
-            await cancelPayment(cancelTarget.id, reason)
-            addToast({ type: 'success', title: 'Receipt cancelled', description: `${cancelTarget.receipt_no} no longer counts as rent paid.` })
+            await deletePayment(deleteTarget.id, reason)
+            addToast({ type: 'success', title: 'Receipt deleted', description: `${deleteTarget.receipt_no} no longer counts as rent paid. Her balance has been recalculated.` })
             return true
           } catch (err) {
-            addToast({ type: 'error', title: 'Receipt not cancelled', description: err instanceof Error ? err.message : 'Please try again.' })
+            addToast({ type: 'error', title: 'Receipt not deleted', description: err instanceof Error ? err.message : 'Please try again.' })
             return false
           }
         }}

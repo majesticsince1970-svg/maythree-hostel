@@ -8,10 +8,13 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Loader2 } from 'lucide-react'
 
-const schema = z.object({
+const requiredSchema = z.object({
   reason: z.string().trim().min(3, 'Say why this is being cancelled').max(200, 'Keep the reason short'),
 })
-type FormData = z.infer<typeof schema>
+const optionalSchema = z.object({
+  reason: z.string().trim().max(200, 'Keep the reason short'),
+})
+type FormData = z.infer<typeof requiredSchema>
 
 interface CancelEntryDialogProps {
   open: boolean
@@ -21,6 +24,8 @@ interface CancelEntryDialogProps {
   /** What cancelling will do, in plain words */
   description: React.ReactNode
   confirmLabel: string
+  /** Defaults to true. When false the reason box may be left empty. */
+  reasonRequired?: boolean
   /** Resolves to true when the entry was cancelled (the dialog then closes) */
   onConfirm: (reason: string) => Promise<boolean>
 }
@@ -29,8 +34,8 @@ interface CancelEntryDialogProps {
  * Cancelling a receipt, an expense or a sale never deletes it: the entry stays on record marked
  * as cancelled, with the reason, and a matching entry puts the money (and stock) back.
  */
-export function CancelEntryDialog({ open, onClose, title, description, confirmLabel, onConfirm }: CancelEntryDialogProps) {
-  const form = useForm<FormData>({ resolver: zodResolver(schema), defaultValues: { reason: '' } })
+export function CancelEntryDialog({ open, onClose, title, description, confirmLabel, onConfirm, reasonRequired = true }: CancelEntryDialogProps) {
+  const form = useForm<FormData>({ resolver: zodResolver(reasonRequired ? requiredSchema : optionalSchema), defaultValues: { reason: '' } })
   const busy = form.formState.isSubmitting
   const error = form.formState.errors.reason
 
@@ -51,7 +56,7 @@ export function CancelEntryDialog({ open, onClose, title, description, confirmLa
       </DialogHeader>
       <form onSubmit={form.handleSubmit(submit)} className="space-y-4" noValidate>
         <div>
-          <Label htmlFor="cancel-reason">Reason</Label>
+          <Label htmlFor="cancel-reason">{reasonRequired ? 'Reason' : 'Reason (optional)'}</Label>
           <Textarea
             id="cancel-reason"
             rows={2}

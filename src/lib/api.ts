@@ -365,8 +365,9 @@ export function settleStoreAccount(residentId: string, amount: number, mode: 'ca
   return rpc<number>('settle_store_account', { p_resident_id: residentId, p_amount: amount, p_mode: mode, p_reference: reference })
 }
 
-export function voidRentPayment(paymentId: string, reason: string): Promise<void> {
-  return rpc<void>('void_rent_payment', { p_payment_id: paymentId, p_reason: reason })
+/** Admin only. The receipt is kept on record as deleted, stops counting as rent paid, and its money is reversed. */
+export function deleteRentPayment(paymentId: string, reason: string | null): Promise<void> {
+  return rpc<void>('delete_rent_payment', { p_payment_id: paymentId, p_reason: reason })
 }
 
 export function cancelExpense(expenseId: string, reason: string): Promise<void> {

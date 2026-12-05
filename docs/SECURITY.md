@@ -49,6 +49,11 @@ Last updated: 28 November 2026.
   security. Supabase Storage with signed URLs would be a better home when volumes grow.
 - The entrance kiosk runs inside a staff session on the tablet, and verifies resident PINs in the
   browser. Leaving the kiosk requires the staff password.
+- Deleting a rent receipt (migration 028) is admin only and goes through `delete_rent_payment()`;
+  staff never see the action and the function refuses them. The row is kept, marked as deleted,
+  with a reversing cash book entry. Rows are not erased through the API on purpose: that would
+  leave the cash book and the rent records disagreeing. The only roles are admin, staff and
+  store staff; there is no separate super-admin.
 - A rent receipt, an expense or a store sale can be cancelled by an admin (migration 025). Nothing
   is deleted: the entry is marked cancelled with a reason and a matching cash book entry reverses
   the money. Receipts created by a checkout, and entries of residents who have already checked

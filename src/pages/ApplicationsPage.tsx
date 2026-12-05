@@ -36,7 +36,8 @@ export function ApplicationsPage() {
     refreshApplications,
     loadApplicationDocuments,
     accountByKind,
-    acRentPerHead
+    acRentPerHead,
+    requireAdvanceOnAdmission,
   } = useDemoData()
   const { profile, isAdmin } = useAuth()
   const { addToast } = useToast()
@@ -248,6 +249,10 @@ export function ApplicationsPage() {
   }
 
   // Open Allocation
+  // The usual advance (two months' rent) is suggested only when an advance is required;
+  // when it is optional the box starts empty so none is recorded by accident
+  const suggestedAdvance = (rate: number): string => (requireAdvanceOnAdmission ? String(rate * 2) : '')
+
   const handleOpenAllocate = (app: Application) => {
     if (activeResidentAppIds.has(app.id)) {
       addToast({ type: 'error', title: 'Already admitted', description: `${app.full_name} already holds a bed.` })
@@ -261,7 +266,7 @@ export function ApplicationsPage() {
     setSelectedRoomTypeId(preferredId)
     const rt = roomTypes.find(t => t.id === preferredId)
     setCustomMonthlyRent(rt ? String(rt.rent_per_head) : '')
-    setDepositAmount(rt ? String(rt.rent_per_head * 2) : '')
+    setDepositAmount(rt ? suggestedAdvance(rt.rent_per_head) : '')
     setAllocateDialog(true)
   }
 
@@ -274,9 +279,10 @@ export function ApplicationsPage() {
     }
 
     const rent = Number(customMonthlyRent)
-    const deposit = Number(depositAmount)
+    // No advance is the same as ₹0; whether one must be taken is a setting
+    const deposit = depositAmount.trim() === '' ? 0 : Number(depositAmount)
 
-    // C1: Block Confirm until both have valid amounts above zero
+    // C1: Block Confirm until the amounts are valid
     if (isNaN(rent) || rent <= 0) {
       addToast({
         type: 'error',
@@ -286,11 +292,15 @@ export function ApplicationsPage() {
       return
     }
 
-    if (isNaN(deposit) || deposit <= 0) {
+    if (isNaN(deposit) || deposit < 0) {
+      addToast({ type: 'error', title: 'Check the advance amount', description: 'The advance cannot be less than ₹0.' })
+      return
+    }
+    if (requireAdvanceOnAdmission && deposit <= 0) {
       addToast({
         type: 'error',
-        title: 'Advance Security Deposit Required',
-        description: 'Please enter a valid advance deposit amount greater than ₹0.'
+        title: 'Advance required',
+        description: 'Enter the advance amount. An admin can make the advance optional under Settings.'
       })
       return
     }
@@ -311,7 +321,9 @@ export function ApplicationsPage() {
       addToast({
         type: 'success',
         title: 'Resident Enrolled Successfully',
-        description: advanceReceived
+        description: deposit <= 0
+          ? `${selectedApp.full_name} now holds the bed. Her entrance PIN is on her resident profile. No advance was taken.`
+          : advanceReceived
           ? `${selectedApp.full_name} now holds the bed. Her entrance PIN is on her resident profile, and the advance is in the cash book.`
           : `${selectedApp.full_name} now holds the bed. The advance is NOT yet received — record it from her resident profile when she pays.`
       })
@@ -359,7 +371,7 @@ export function ApplicationsPage() {
         <div>
           <h2 className="text-lg font-semibold">New admissions</h2>
           <p className="text-sm text-muted-foreground">
-            Review each application, approve or reject it, then allocate a bed and collect the advance.
+            Review each application, approve or reject it, then allocate a bed{requireAdvanceOnAdmission ? ' and collect the advance' : ''}.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -559,7 +571,7 @@ export function ApplicationsPage() {
                         onClick={() => handleOpenAllocate(app)}
                       >
                         <BedDouble className="h-4 w-4" />
-                        Allocate bed & collect advance
+                        {requireAdvanceOnAdmission ? 'Allocate bed & collect advance' : 'Allocate bed'}
                       </Button>
                     )}
 
@@ -749,7 +761,7 @@ export function ApplicationsPage() {
                     className="w-full gap-1.5"
                   >
                     <BedDouble className="h-4 w-4" />
-                    Allocate bed & collect advance
+                    {requireAdvanceOnAdmission ? 'Allocate bed & collect advance' : 'Allocate bed'}
                   </Button>
                 )}
                 {activeResidentAppIds.has(selectedApp.id) && (
@@ -926,7 +938,7 @@ export function ApplicationsPage() {
                         setSelectedRoomTypeId(rt.id)
                         setSelectedBedId('')
                         setCustomMonthlyRent(String(rt.rent_per_head))
-                        setDepositAmount(String(rt.rent_per_head * 2))
+                        setDepositAmount(suggestedAdvance(rt.rent_per_head))
                       }}
                       disabled={vacantCount === 0}
                       className={`p-2.5 rounded-xl border text-center transition-all ${
@@ -972,7 +984,7 @@ export function ApplicationsPage() {
                           onClick={() => {
                             setSelectedBedId(bed.id)
                             setCustomMonthlyRent(String(bedRate))
-                            setDepositAmount(String(bedRate * 2))
+                            setDepositAmount(suggestedAdvance(bedRate))
                           }}
                           className={`flex items-center justify-between p-2.5 border rounded-lg cursor-pointer transition-colors ${
                             isBedSelected
@@ -988,7 +1000,7 @@ export function ApplicationsPage() {
                               onChange={() => {
                                 setSelectedBedId(bed.id)
                                 setCustomMonthlyRent(String(bedRate))
-                                setDepositAmount(String(bedRate * 2))
+                                setDepositAmount(suggestedAdvance(bedRate))
                               }}
                               className="text-primary"
                             />
@@ -1043,17 +1055,26 @@ export function ApplicationsPage() {
                 </div>
 
                 <div>
-                  <Label className="text-[11px]">Security Deposit / Advance Amount (₹) *</Label>
+                  <Label htmlFor="admit-advance" className="text-[11px]">
+                    Security Deposit / Advance Amount (₹) {requireAdvanceOnAdmission ? '*' : '(optional)'}
+                  </Label>
                   <Input
+                    id="admit-advance"
                     type="number"
+                    min="0"
+                    inputMode="numeric"
                     value={depositAmount}
                     onChange={(e) => setDepositAmount(e.target.value)}
+                    placeholder={requireAdvanceOnAdmission ? '' : 'Leave empty if no advance is taken'}
                     className="text-xs mt-1 font-mono font-bold"
                   />
+                  {!requireAdvanceOnAdmission && !(Number(depositAmount) > 0) && (
+                    <p className="mt-1 text-[10px] text-muted-foreground">No advance will be recorded for this resident.</p>
+                  )}
                 </div>
 
-                {/* Advance Received Checkbox & Account */}
-                <div className="p-3 bg-background rounded-lg border space-y-2">
+                {/* Advance Received Checkbox & Account (only when an advance is entered) */}
+                <div className={Number(depositAmount) > 0 ? 'p-3 bg-background rounded-lg border space-y-2' : 'hidden'}>
                   <label className="flex items-center gap-2 cursor-pointer text-xs font-medium">
                     <input
                       type="checkbox"
@@ -1119,8 +1140,8 @@ export function ApplicationsPage() {
                 !checkInDate ||
                 !customMonthlyRent ||
                 Number(customMonthlyRent) <= 0 ||
-                !depositAmount ||
-                Number(depositAmount) <= 0 ||
+                Number(depositAmount) < 0 ||
+                (requireAdvanceOnAdmission && !(Number(depositAmount) > 0)) ||
                 isSubmitting
               }
               onClick={handleConfirmAllocate}

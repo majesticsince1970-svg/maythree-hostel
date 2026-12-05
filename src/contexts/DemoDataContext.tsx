@@ -105,6 +105,9 @@ interface DemoDataContextType {
   checkoutReceipts: CheckoutReceipt[]
   checkoutRentRule: 'per_day' | 'full_month'
   setCheckoutRentRule: (rule: 'per_day' | 'full_month') => Promise<void>
+  /** When true an admission is refused without an advance; when false the advance is optional */
+  requireAdvanceOnAdmission: boolean
+  setRequireAdvanceOnAdmission: (required: boolean) => Promise<void>
   accountByKind: (kind: CashAccountKind) => CashAccount | undefined
   // Attendance
   attendanceLogs: AttendanceMovement[]
@@ -114,8 +117,8 @@ interface DemoDataContextType {
   // Computed
   dashboardStats: DashboardStats
   rentDueList: RentDueView[]
-  /** Rent receipts an admin cancelled. `payments` never includes these. */
-  cancelledPayments: Payment[]
+  /** Rent receipts an admin deleted. They are kept for the record; `payments` never includes them. */
+  deletedPayments: Payment[]
   /** Store sales an admin cancelled. `sales` never includes these. */
   cancelledSales: Sale[]
   storeAccountPayments: StoreAccountPayment[]
@@ -147,7 +150,8 @@ interface DemoDataContextType {
     expense_date: string; category_id: string; vendor_id: string | null; description: string
     amount: number; paid_from: string; bill_no: string | null
   }) => Promise<void>
-  cancelPayment: (paymentId: string, reason: string) => Promise<void>
+  /** Admin only: delete a rent receipt. Her dues are worked out again and any money it brought in is reversed. */
+  deletePayment: (paymentId: string, reason?: string | null) => Promise<void>
   cancelExpense: (expenseId: string, reason: string) => Promise<void>
   settleStoreAccount: (residentId: string, amount: number, mode: 'cash' | 'UPI', reference?: string | null) => Promise<number>
   topUpCash: (targetAccountId: string, amount: number, sourceAccountId?: string, note?: string) => Promise<void>
@@ -265,6 +269,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   const settings = useMemo(() => new Map(core.settings.map(s => [s.key, s.value])), [core.settings])
   const checkoutRentRule: 'per_day' | 'full_month' = settings.get('checkout_rent_rule') === 'full_month' ? 'full_month' : 'per_day'
   const acRentPerHead = Number(settings.get('ac_rent_per_head')) || 13000
+  const requireAdvanceOnAdmission = settings.get('require_advance_on_admission') === true
 
   // Occupancy is computed per bed from the residents who hold it, never trusted from a stored flag
   const beds = useMemo<Bed[]>(() => {
@@ -331,7 +336,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   // Cancelled receipts stay on record but never count as rent paid
   const allPayments = useMemo<Payment[]>(() => money.payments.map(api.toPayment), [money.payments])
   const payments = useMemo(() => allPayments.filter(p => !p.voided_at), [allPayments])
-  const cancelledPayments = useMemo(() => allPayments.filter(p => p.voided_at), [allPayments])
+  const deletedPayments = useMemo(() => allPayments.filter(p => p.voided_at), [allPayments])
 
   const rentChangesByResident = useMemo(() => {
     const map = new Map<string, RentChange[]>()
@@ -665,8 +670,8 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     await refresh('money')
   }, [refresh])
 
-  const cancelPayment = useCallback(async (paymentId: string, reason: string) => {
-    await api.voidRentPayment(paymentId, reason)
+  const deletePayment = useCallback(async (paymentId: string, reason?: string | null) => {
+    await api.deleteRentPayment(paymentId, reason || null)
     await refresh('money')
   }, [refresh])
 
@@ -795,6 +800,11 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     await refresh('core')
   }, [refresh, userId])
 
+  const setRequireAdvanceOnAdmission = useCallback(async (required: boolean) => {
+    await api.saveSetting('require_advance_on_admission', required, userId)
+    await refresh('core')
+  }, [refresh, userId])
+
   const addStaff = useCallback(async (staff: { name: string; email: string; role: StaffRole; password: string }) => {
     await api.staffAdmin({ action: 'create', ...staff })
     await refresh('core')
@@ -828,13 +838,13 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     staffList, acRooms, acRentPerHead,
     vacatedResidents: money.vacatedResidents,
     checkoutReceipts: money.checkoutReceipts,
-    checkoutRentRule, setCheckoutRentRule, accountByKind,
+    checkoutRentRule, setCheckoutRentRule, requireAdvanceOnAdmission, setRequireAdvanceOnAdmission, accountByKind,
     attendanceLogs, attendanceStats, recordAttendanceMovement, getResidentAttendanceStatus,
-    dashboardStats, rentDueList, cancelledPayments, cancelledSales,
+    dashboardStats, rentDueList, deletedPayments, cancelledSales,
     storeAccountPayments: money.storeAccountPayments, storeDueFor, rentChangesFor, advancesHeld,
     refreshApplications, loadApplicationDocuments, updateApplicationStatus, updateApplicationDetails,
     allocateBed, vacateResident, resetResidentPin, markAdvanceReceived, changeResidentRent, setResidentNotice, updateBedStatus,
-    addPayment, addExpense, cancelPayment, cancelExpense, settleStoreAccount, topUpCash, recordCashCount,
+    addPayment, addExpense, deletePayment, cancelExpense, settleStoreAccount, topUpCash, recordCashCount,
     addProduct, updateProduct, addVendor, recordSale, recordPurchase, recordStockAdjustment, recordDamageExpiry, cancelSale,
     updateRoomType, updateRoomConfig, addBedToRoom, removeBedFromRoom, toggleRoomAC,
     addStaff, updateStaff, setStaffPassword, removeStaff,

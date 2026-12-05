@@ -14,7 +14,7 @@ export const CASH_SOURCE_LABEL: Record<CashSource, string> = {
   checkout: 'Checkout settlement',
   stock_purchase: 'Stock purchase',
   store_account: 'Store account payment',
-  reversal: 'Cancelled entry',
+  reversal: 'Deleted or cancelled entry',
 }
 
 export function cashSourceLabel(source: string): string {
