@@ -187,3 +187,88 @@ export function NoticeDialog({ open, onClose, resident }: ResidentDialogProps) {
     </Dialog>
   )
 }
+
+const joinDateSchema = z.object({
+  join_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose the joining date'),
+  reason: z.string().trim().max(200, 'Keep the reason short').optional(),
+})
+type JoinDateFormData = z.infer<typeof joinDateSchema>
+
+/**
+ * Correct a resident's joining date (admin). Her rent periods and due day follow the new date;
+ * rent already recorded stays against the month it was recorded for.
+ */
+export function ChangeJoinDateDialog({ open, onClose, resident }: ResidentDialogProps) {
+  const { changeJoinDate } = useDemoData()
+  const { addToast } = useToast()
+  const form = useForm<JoinDateFormData>({
+    resolver: zodResolver(joinDateSchema),
+    defaultValues: { join_date: resident.check_in_date, reason: '' },
+  })
+  const errors = form.formState.errors
+  const saving = form.formState.isSubmitting
+
+  useEffect(() => {
+    if (open) form.reset({ join_date: resident.check_in_date, reason: '' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, resident.id])
+
+  const save = async (data: JoinDateFormData) => {
+    if (data.join_date > todayIST()) {
+      form.setError('join_date', { message: 'The joining date cannot be in the future' })
+      return
+    }
+    if (data.join_date === resident.check_in_date) {
+      onClose()
+      return
+    }
+    try {
+      await changeJoinDate(resident.id, data.join_date, data.reason || null)
+      addToast({
+        type: 'success',
+        title: 'Joining date changed',
+        description: `Joined on ${formatDate(data.join_date)}. Rent is now due on day ${Number(data.join_date.slice(8, 10))} of each month, and her dues have been worked out again.`,
+      })
+      onClose()
+    } catch (err) {
+      form.setError('join_date', { message: err instanceof Error ? err.message : 'Could not change the joining date' })
+    }
+  }
+
+  return (
+    <Dialog open={open} onClose={() => { if (!saving) onClose() }}>
+      <DialogHeader>
+        <DialogTitle>Change joining date</DialogTitle>
+        <DialogDescription>
+          {resident.application?.full_name || 'This resident'} is recorded as joining on {formatDate(resident.check_in_date)}.
+          Her rent is due on the same day of every month, so changing this moves her due date and her dues are worked out again.
+        </DialogDescription>
+      </DialogHeader>
+      <form onSubmit={form.handleSubmit(save)} className="space-y-4" noValidate>
+        <div>
+          <Label htmlFor="join-date-new">Joining date</Label>
+          <Input
+            id="join-date-new"
+            type="date"
+            max={todayIST()}
+            className="mt-1 h-11"
+            aria-invalid={!!errors.join_date}
+            {...form.register('join_date')}
+          />
+          {errors.join_date && <p className="mt-1 text-xs text-destructive" role="alert">{errors.join_date.message}</p>}
+        </div>
+        <div>
+          <Label htmlFor="join-date-reason">Reason (optional)</Label>
+          <Input id="join-date-reason" className="mt-1 h-11" placeholder="e.g. Entered wrongly in the register" {...form.register('reason')} />
+        </div>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose} disabled={saving}>Cancel</Button>
+          <Button type="submit" disabled={saving}>
+            {saving && <Loader2 className="animate-spin" />}
+            Save joining date
+          </Button>
+        </DialogFooter>
+      </form>
+    </Dialog>
+  )
+}

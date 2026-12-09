@@ -6,6 +6,7 @@ import type {
   CheckoutReceipt, StaffProfile, Document as ApplicantDocument, PaymentMode, SalePaymentMode,
   ResidentStatus, CashDirection, CashSource, ExpenseStatus, StaffRole, ApplicationStatus,
   RentBreakdownItem, DeductionItem, SettlementType, StoreAccountPayment, ResidentRentChange,
+  BedReservation, BedTransfer,
 } from '@/types/database'
 
 /**
@@ -199,10 +200,12 @@ export interface CoreData {
   staff: StaffRow[]
   settings: { key: string; value: unknown }[]
   residentDirectory: ResidentDirectoryRow[]
+  bedReservations: BedReservation[]
+  bedTransfers: BedTransfer[]
 }
 
 export async function fetchCore(): Promise<CoreData> {
-  const [roomTypes, flats, rooms, beds, applications, documentIndex, residents, staff, settings, residentDirectory] = await Promise.all([
+  const [roomTypes, flats, rooms, beds, applications, documentIndex, residents, staff, settings, residentDirectory, bedReservations, bedTransfers] = await Promise.all([
     selectRows<RoomType>('room_types', { orderBy: 'rent_per_head' }),
     selectRows<Flat>('flats', { orderBy: 'code' }),
     selectRows<RoomRow>('rooms', { orderBy: 'room_no' }),
@@ -214,8 +217,13 @@ export async function fetchCore(): Promise<CoreData> {
     selectRows<StaffRow>('staff_profiles', { orderBy: 'name' }),
     selectRows<{ key: string; value: unknown }>('app_settings'),
     rpc<ResidentDirectoryRow[]>('list_resident_directory'),
+    selectRows<BedReservation>('bed_reservations', { orderBy: 'created_at', ascending: false, limit: 300 }),
+    selectRows<BedTransfer>('bed_transfers', { orderBy: 'created_at', ascending: false, limit: 500 }),
   ])
-  return { roomTypes, flats, rooms, beds, applications, documentIndex, residents, staff, settings, residentDirectory: residentDirectory || [] }
+  return {
+    roomTypes, flats, rooms, beds, applications, documentIndex, residents, staff, settings,
+    residentDirectory: residentDirectory || [], bedReservations, bedTransfers,
+  }
 }
 
 export interface MoneyData {
@@ -350,6 +358,35 @@ export function admitResident(args: {
 
 export function markAdvanceReceived(residentId: string, accountId: string | null): Promise<void> {
   return rpc<void>('mark_advance_received', { p_resident_id: residentId, p_account_id: accountId })
+}
+
+/** Admin only. Her rent periods and due day follow the new date. */
+export function changeJoinDate(residentId: string, joinDate: string, reason: string | null): Promise<void> {
+  return rpc<void>('change_join_date', { p_resident_id: residentId, p_new_date: joinDate, p_reason: reason })
+}
+
+/** Hold a vacant bed for someone who will join later. Either an application or a name is given. */
+export function reserveBed(args: {
+  bedId: string; applicationId: string | null; guestName: string | null; guestPhone: string | null
+  expectedJoinDate: string; note: string | null
+}): Promise<string> {
+  return rpc<string>('reserve_bed', {
+    p_bed_id: args.bedId,
+    p_guest_name: args.guestName,
+    p_guest_phone: args.guestPhone,
+    p_expected_join_date: args.expectedJoinDate,
+    p_application_id: args.applicationId,
+    p_note: args.note,
+  })
+}
+
+export function cancelBedReservation(reservationId: string, reason: string | null): Promise<void> {
+  return rpc<void>('cancel_bed_reservation', { p_reservation_id: reservationId, p_reason: reason })
+}
+
+/** Move a resident to another vacant bed; a new rent applies from her current rent period. */
+export function transferResident(residentId: string, newBedId: string, newRent: number | null, note: string | null): Promise<void> {
+  return rpc<void>('transfer_resident', { p_resident_id: residentId, p_new_bed_id: newBedId, p_new_rent: newRent, p_note: note })
 }
 
 export function changeResidentRent(residentId: string, newRent: number, effectiveMonth: string): Promise<void> {

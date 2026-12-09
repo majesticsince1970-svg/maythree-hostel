@@ -273,7 +273,7 @@ export function DashboardPage() {
             <div className="flex items-start justify-between gap-2">
               <div>
                 <p className="text-xs font-medium text-muted-foreground sm:text-sm">
-                  Rent for {formatMonth(currentMonthIST())} · collected so far
+                  Rent falling due in {formatMonth(currentMonthIST())} · collected so far
                 </p>
                 <p className="text-2xl font-bold tracking-tight sm:text-3xl">
                   {formatCurrency(s.rent_collected_this_month)}

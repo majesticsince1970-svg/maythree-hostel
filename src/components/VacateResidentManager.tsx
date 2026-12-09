@@ -337,7 +337,7 @@ export function VacateResidentManager() {
             <div className="flex items-center gap-1 rounded-lg border bg-background p-1 text-xs" role="radiogroup" aria-label="Rent for the checkout month">
               {([
                 { value: 'per_day', label: 'Days stayed' },
-                { value: 'full_month', label: 'Full month' },
+                { value: 'full_month', label: 'Full period' },
               ] as const).map(option => (
                 <button
                   key={option.value}

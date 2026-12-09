@@ -24,7 +24,7 @@ import {
   Download, Banknote, CreditCard, Landmark, ShoppingBag, Trash2
 } from 'lucide-react'
 import type { Payment, RentBreakdownItem } from '@/types/database'
-import { buildRentLedger } from '@/lib/rentLedger'
+import { buildRentLedger, periodLabel, shortDate } from '@/lib/rentLedger'
 import { CancelEntryDialog } from '@/components/CancelEntryDialog'
 import { StoreAccountPaymentDialog } from '@/components/StoreAccountPaymentDialog'
 import { exportToCsv } from '@/lib/csv'
@@ -86,19 +86,18 @@ export function PaymentsPage() {
   const watchResidentId = form.watch('resident_id')
   const watchPeriodMonth = form.watch('period_month')
 
-  // The rent ledger row for one resident and month: what is due (the joining month may be part of a
-  // month), what is paid and what is left. Same calculation as the dues list and the checkout.
+  // The rent ledger row for one resident and rent period (named by the month it starts in): what
+  // is due, what is paid and what is left. Same calculation as the dues list and the checkout.
   const monthRowFor = (residentId: string, month: string): RentBreakdownItem | undefined => {
     const res = residents.find(r => r.id === residentId)
     if (!res) return undefined
     const today = todayIST()
-    // A later month can be paid in advance: extend the ledger up to it
-    let upto = month > today.slice(0, 7) ? `${month}-01` : today
-    if (upto < res.check_in_date) upto = res.check_in_date
     return buildRentLedger({
       checkInDate: res.check_in_date,
-      uptoDate: upto,
+      uptoDate: today < res.check_in_date ? res.check_in_date : today,
       leaving: false,
+      // A period that has not started can be paid in advance: list up to it
+      includeThroughMonth: month,
       monthlyRent: res.monthly_rent,
       rentChanges: rentChangesFor(residentId),
       rule: checkoutRentRule,
@@ -106,7 +105,10 @@ export function PaymentsPage() {
     }).find(row => row.month === month && row.rent_due > 0)
   }
 
-  const balanceFor = (residentId: string, month: string): number => monthRowFor(residentId, month)?.balance ?? 0
+  const balanceFor = (residentId: string, month: string): number => {
+    const row = monthRowFor(residentId, month)
+    return row ? Math.max(0, row.rent_due - row.amount_paid) : 0
+  }
 
   // Pre-fill the amount with the balance due, but only when the resident or month is changed —
   // never while staff are typing a part payment (background data refreshes used to overwrite it).
@@ -306,7 +308,7 @@ export function PaymentsPage() {
               <TableHead>Receipt</TableHead>
               <TableHead>Resident</TableHead>
               <TableHead>Room</TableHead>
-              <TableHead>Month</TableHead>
+              <TableHead>Rent period</TableHead>
               <TableHead>Amount</TableHead>
               <TableHead>Channel / Mode</TableHead>
               <TableHead>Reference / Txn ID</TableHead>
@@ -325,7 +327,7 @@ export function PaymentsPage() {
                   </TableCell>
                   <TableCell className="font-semibold text-foreground">{res?.application?.full_name || '—'}</TableCell>
                   <TableCell className="text-xs">Room {res?.bed?.room?.room_no || '—'} ({res?.bed?.bed_label || '—'})</TableCell>
-                  <TableCell className="whitespace-nowrap text-xs">{formatMonth(pay.period_month)}</TableCell>
+                  <TableCell className="whitespace-nowrap text-xs">{periodLabel(res?.check_in_date, pay.period_month)}</TableCell>
                   <TableCell className={cn('font-bold text-foreground', pay.voided_at && 'line-through')}>{formatCurrency(pay.amount)}</TableCell>
                   <TableCell>
                     <Badge variant={pay.mode === 'cash' ? 'success' : pay.mode === 'UPI' ? 'info' : 'default'}>
@@ -504,15 +506,15 @@ export function PaymentsPage() {
         <TabsContent value="defaulters" className="mt-4">
           <div className="grid gap-3">
             {defaulters.length === 0 ? (
-              <EmptyState title="No dues" description="Everyone is paid up, including earlier months." />
+              <EmptyState title="No dues" description="Everyone is paid up to her next due date." />
             ) : (
               defaulters.map((d) => {
                 const storeDues = d.store_dues || 0
                 const rentBalance = d.rent_balance
                 const pendingFor = d.months_owed.length === 1
-                  ? formatMonth(d.months_owed[0].month)
+                  ? `the rent period ${d.months_owed[0].label}`
                   : d.months_owed.length > 1
-                    ? `${d.months_owed.length} months (${formatMonth(d.months_owed[0].month)} to ${formatMonth(d.months_owed[d.months_owed.length - 1].month)})`
+                    ? `${d.months_owed.length} rent periods (since ${shortDate(d.months_owed[0].due_date || d.next_due_date, true)})`
                     : 'your store account'
                 return (
                   <Card key={d.resident_id} className="border-red-200">
@@ -533,6 +535,7 @@ export function PaymentsPage() {
                             {d.months_owed.map(m => (
                               <li key={m.month}>
                                 {m.label}: <span className={m.month < d.period_month ? 'font-semibold text-destructive' : 'font-medium text-foreground'}>{formatCurrency(m.balance)}</span> unpaid
+                                {m.due_date && <span> · due since {shortDate(m.due_date)}</span>}
                               </li>
                             ))}
                           </ul>
@@ -645,8 +648,18 @@ export function PaymentsPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label htmlFor="pay-month">Rent for month</Label>
+              <Label htmlFor="pay-month">Rent period starting in</Label>
               <Input id="pay-month" type="month" {...form.register('period_month')} className="mt-1 h-11" />
+              {(() => {
+                const row = watchResidentId && watchPeriodMonth ? monthRowFor(watchResidentId, watchPeriodMonth) : undefined
+                if (!row?.period_start || !row.period_end) return null
+                return (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {shortDate(row.period_start)} – {shortDate(row.period_end, true)} · due {shortDate(row.period_start)}
+                    {row.not_due_yet ? ' (paying in advance)' : ''}
+                  </p>
+                )
+              })()}
               {form.formState.errors.period_month && (
                 <p className="mt-1 text-xs text-destructive" role="alert">{form.formState.errors.period_month.message}</p>
               )}
@@ -670,7 +683,7 @@ export function PaymentsPage() {
           </div>
           {watchResidentId && watchPeriodMonth && (
             <p className="-mt-2 text-xs text-muted-foreground">
-              Balance due for this month: <span className="font-semibold text-foreground">{formatCurrency(balanceFor(watchResidentId, watchPeriodMonth))}</span>
+              Balance due for this period: <span className="font-semibold text-foreground">{formatCurrency(balanceFor(watchResidentId, watchPeriodMonth))}</span>
             </p>
           )}
 
@@ -792,7 +805,7 @@ export function PaymentsPage() {
                     phone: res?.application?.phone || '—',
                     roomBed: `Room ${res?.bed?.room?.room_no || '—'} · Bed ${res?.bed?.bed_label || 'A'}`,
                     admissionDate: res?.check_in_date ? formatDate(res.check_in_date) : undefined,
-                    duration: `Rent for ${formatMonth(receiptPayment.period_month)}`,
+                    duration: `Rent for ${periodLabel(res?.check_in_date, receiptPayment.period_month)}`,
                   }}
                   signatoryName={profile?.name || 'Authorised Staff'}
                   declarationText={
@@ -820,7 +833,7 @@ export function PaymentsPage() {
                             Room {res?.bed?.room?.room_no} (Bed {res?.bed?.bed_label})
                           </span>
                         </td>
-                        <td className="p-2.5 text-neutral-700">{formatMonth(receiptPayment.period_month)}</td>
+                        <td className="p-2.5 text-neutral-700">{periodLabel(res?.check_in_date, receiptPayment.period_month)}</td>
                         <td className="p-2.5 text-right font-mono font-bold text-neutral-900">
                           {formatCurrency(receiptPayment.amount)}
                         </td>

@@ -16,8 +16,10 @@ import {
   Search, Eye, CheckCircle, XCircle, Clock, FileText, Phone,
   Briefcase, BedDouble, Snowflake, Edit, UserCheck, ShieldAlert,
   Building2, KeyRound, Banknote, Calendar, Check, AlertTriangle, ArrowRight,
-  ClipboardList, RefreshCw
+  ClipboardList, RefreshCw,
+  CalendarClock,
 } from 'lucide-react'
+import { ReserveBedDialog } from '@/components/BedDialogs'
 
 type QueueTab = 'pending' | 'ready' | 'rejected' | 'all'
 
@@ -38,6 +40,7 @@ export function ApplicationsPage() {
     accountByKind,
     acRentPerHead,
     requireAdvanceOnAdmission,
+    bedReservations,
   } = useDemoData()
   const { profile, isAdmin } = useAuth()
   const { addToast } = useToast()
@@ -62,6 +65,7 @@ export function ApplicationsPage() {
   const [rejectDialog, setRejectDialog] = useState(false)
   const [rejectNote, setRejectNote] = useState('')
   const [allocateDialog, setAllocateDialog] = useState(false)
+  const [reserveFor, setReserveFor] = useState<Application | null>(null)
 
   // Allocation form state
   const [selectedRoomTypeId, setSelectedRoomTypeId] = useState('')
@@ -161,19 +165,35 @@ export function ApplicationsPage() {
       .sort((a, b) => new Date(b.submitted_at).getTime() - new Date(a.submitted_at).getTime())
   }, [applications, tab, search, activeResidentAppIds])
 
-  // Vacant beds filtered by room type
+  // A bed held for an applicant who will join later
+  const reservationByApp = useMemo(() => {
+    const map = new Map<string, (typeof bedReservations)[number]>()
+    for (const r of bedReservations) if (r.application_id) map.set(r.application_id, r)
+    return map
+  }, [bedReservations])
+  const heldBedLabel = (appId: string): string | null => {
+    const held = reservationByApp.get(appId)
+    if (!held) return null
+    const bed = beds.find(b => b.id === held.bed_id)
+    const room = rooms.find(r => r.id === bed?.room_id)
+    return `Room ${room?.room_no || '—'} · Bed ${bed?.bed_label || '—'}`
+  }
+
+  // Vacant beds filtered by room type, plus the bed that is being held for this applicant
+  const heldBedId = selectedAppId ? reservationByApp.get(selectedAppId)?.bed_id : undefined
   const availableBedsByType = useMemo(() => {
     if (!selectedRoomTypeId) return []
     const roomsOfType = rooms.filter(r => r.room_type_id === selectedRoomTypeId && r.is_active)
     return beds
-      .filter(b => b.status === 'available' && roomsOfType.some(r => r.id === b.room_id))
+      .filter(b => (b.status === 'available' || b.id === heldBedId) && roomsOfType.some(r => r.id === b.room_id))
       .map(b => {
         const room = rooms.find(r => r.id === b.room_id)
         const rt = roomTypes.find(t => t.id === room?.room_type_id)
         const hasAC = room ? (acRooms.has(room.id) || acRooms.has(`room-${room.room_no}`)) : false
         return { bed: b, room, roomType: rt, hasAC }
       })
-  }, [selectedRoomTypeId, beds, rooms, roomTypes, acRooms])
+      .sort((a, b) => Number(b.bed.id === heldBedId) - Number(a.bed.id === heldBedId))
+  }, [selectedRoomTypeId, beds, rooms, roomTypes, acRooms, heldBedId])
 
   const selectedRoomType = roomTypes.find(rt => rt.id === selectedRoomTypeId)
 
@@ -263,6 +283,21 @@ export function ApplicationsPage() {
     setCheckInDate(todayIST())
     setAdvanceReceived(true)
     const preferredId = localRoomTypeId(app.preferred_room_type_id)
+    // If a bed is being held for her, start on that bed
+    const held = reservationByApp.get(app.id)
+    const heldBed = held ? beds.find(b => b.id === held.bed_id) : undefined
+    const heldRoom = heldBed ? rooms.find(r => r.id === heldBed.room_id) : undefined
+    if (heldBed && heldRoom) {
+      const heldType = roomTypes.find(t => t.id === heldRoom.room_type_id)
+      const heldAC = acRooms.has(heldRoom.id) || acRooms.has(`room-${heldRoom.room_no}`)
+      const rate = heldAC ? acRentPerHead : (heldType?.rent_per_head || 0)
+      setSelectedRoomTypeId(heldRoom.room_type_id)
+      setSelectedBedId(heldBed.id)
+      setCustomMonthlyRent(rate ? String(rate) : '')
+      setDepositAmount(rate ? suggestedAdvance(rate) : '')
+      setAllocateDialog(true)
+      return
+    }
     setSelectedRoomTypeId(preferredId)
     const rt = roomTypes.find(t => t.id === preferredId)
     setCustomMonthlyRent(rt ? String(rt.rent_per_head) : '')
@@ -518,6 +553,12 @@ export function ApplicationsPage() {
                       <span>Prefers: <strong>{preferredRoomName(app)}</strong></span>
                       {app.preferred_ac === 'yes' && <span className="text-blue-600 font-semibold">(AC)</span>}
                     </p>
+                    {reservationByApp.get(app.id) && (
+                      <p className="flex items-center gap-1.5 font-medium text-yellow-800">
+                        <CalendarClock className="h-3 w-3" />
+                        <span>Bed held: {heldBedLabel(app.id)} · joining {formatDate(reservationByApp.get(app.id)?.expected_join_date)}</span>
+                      </p>
+                    )}
                   </div>
 
                   {app.review_note && (
@@ -566,13 +607,20 @@ export function ApplicationsPage() {
                     )}
 
                     {isApproved && isStaff && (
-                      <Button
-                        className="w-full gap-1.5"
-                        onClick={() => handleOpenAllocate(app)}
-                      >
-                        <BedDouble className="h-4 w-4" />
-                        {requireAdvanceOnAdmission ? 'Allocate bed & collect advance' : 'Allocate bed'}
-                      </Button>
+                      <div className="flex w-full flex-col gap-2">
+                        <Button
+                          className="w-full gap-1.5"
+                          onClick={() => handleOpenAllocate(app)}
+                        >
+                          <BedDouble className="h-4 w-4" />
+                          {requireAdvanceOnAdmission ? 'Allocate bed & collect advance' : 'Allocate bed'}
+                        </Button>
+                        {!reservationByApp.get(app.id) && (
+                          <Button variant="outline" className="w-full gap-1.5" onClick={() => setReserveFor(app)}>
+                            <CalendarClock className="h-4 w-4" /> Joining later — reserve a bed
+                          </Button>
+                        )}
+                      </div>
                     )}
 
                     {isAllocated && (
@@ -1016,7 +1064,9 @@ export function ApplicationsPage() {
                           </div>
                           <div className="flex items-center gap-1.5">
                             {hasAC && <Snowflake className="h-3.5 w-3.5 text-blue-500" />}
-                            <Badge variant="success" className="text-[10px]">Vacant</Badge>
+                            {bed.id === heldBedId
+                              ? <Badge variant="warning" className="text-[10px]">Held for her</Badge>
+                              : <Badge variant="success" className="text-[10px]">Vacant</Badge>}
                           </div>
                         </div>
                       )
@@ -1188,6 +1238,8 @@ export function ApplicationsPage() {
           </DialogFooter>
         </div>
       </Dialog>
+
+      <ReserveBedDialog open={!!reserveFor} onClose={() => setReserveFor(null)} application={reserveFor} />
     </div>
   )
 }

@@ -595,10 +595,11 @@ export function SettingsPage() {
             </CardHeader>
             <CardContent className="space-y-6">
               <div>
-                <h4 className="text-sm font-semibold mb-1">Rent for a month she did not stay in full</h4>
+                <h4 className="text-sm font-semibold mb-1">Rent for the period she leaves in</h4>
                 <p className="text-xs text-muted-foreground mb-4">
-                  Applies to the month a resident joins and the month she leaves. The dues list, the payment form and the
-                  checkout settlement all follow this one rule. Every month in between is always charged in full.
+                  Rent runs from the day of the month a resident joined: joined on the 5th, each rent period is the 5th to
+                  the 4th of the next month and the rent is due on the 5th. Every period she has started is charged in
+                  full. This rule only decides what she owes for the last period, when she checks out part-way through it.
                 </p>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -608,7 +609,7 @@ export function SettingsPage() {
                     onClick={async () => {
                       if (checkoutRentRule === 'per_day') return
                       if ((await run(() => setCheckoutRentRule('per_day'), 'Rule not changed')).ok) {
-                        addToast({ type: 'success', title: 'Rule updated', description: 'Joining and leaving months are charged for the days stayed.' })
+                        addToast({ type: 'success', title: 'Rule updated', description: 'The period she leaves in is charged for the days stayed.' })
                       }
                     }}
                     className={`cursor-pointer p-4 rounded-xl border-2 transition-all space-y-2 ${
@@ -624,7 +625,7 @@ export function SettingsPage() {
                       )}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Daily rate = monthly rent / days in the month, multiplied by the days she actually stayed: from her joining date in the first month, and up to the checkout date in the last.
+                      Daily rate = monthly rent / days in the period, multiplied by the days from the start of her last rent period to the checkout date.
                     </p>
                     <div className="text-[11px] font-mono bg-muted/60 p-2 rounded text-muted-foreground">
                       Example: ₹6,500 / 30 days × 12 days = ₹2,600
@@ -637,7 +638,7 @@ export function SettingsPage() {
                     onClick={async () => {
                       if (checkoutRentRule === 'full_month') return
                       if ((await run(() => setCheckoutRentRule('full_month'), 'Rule not changed')).ok) {
-                        addToast({ type: 'success', title: 'Rule updated', description: 'Joining and leaving months are charged in full.' })
+                        addToast({ type: 'success', title: 'Rule updated', description: 'The period she leaves in is charged in full.' })
                       }
                     }}
                     className={`cursor-pointer p-4 rounded-xl border-2 transition-all space-y-2 ${
@@ -647,13 +648,13 @@ export function SettingsPage() {
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-sm">Full Month's Rent</span>
+                      <span className="font-semibold text-sm">Full Period's Rent</span>
                       {checkoutRentRule === 'full_month' && (
                         <Badge variant="default" className="text-[10px]">Active Rule</Badge>
                       )}
                     </div>
                     <p className="text-xs text-muted-foreground">
-                      Charges the full calendar month whichever day she joins or leaves.
+                      Charges the whole of her last rent period whichever day she leaves.
                     </p>
                     <div className="text-[11px] font-mono bg-muted/60 p-2 rounded text-muted-foreground">
                       Example: Checking out on 12th = Full ₹6,500 due

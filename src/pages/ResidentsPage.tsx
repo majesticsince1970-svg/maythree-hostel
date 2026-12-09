@@ -13,11 +13,13 @@ import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { EmptyState } from '@/components/ui/loading'
-import { formatCurrency, formatDate, formatMonth } from '@/lib/utils'
+import { formatCurrency, formatDate, formatMonth, todayIST } from '@/lib/utils'
 import type { Payment, Resident, ResidentStatus } from '@/types/database'
-import { Search, Eye, EyeOff, Phone, BedDouble, User, CalendarX, KeyRound, UserMinus, Users, CalendarClock, Trash2 } from 'lucide-react'
+import { Search, Eye, EyeOff, Phone, BedDouble, User, CalendarX, KeyRound, UserMinus, Users, CalendarClock, Trash2, ArrowRightLeft } from 'lucide-react'
 import { CancelEntryDialog } from '@/components/CancelEntryDialog'
-import { ChangeRentDialog, NoticeDialog } from '@/components/ResidentAccountDialogs'
+import { ChangeRentDialog, NoticeDialog, ChangeJoinDateDialog } from '@/components/ResidentAccountDialogs'
+import { periodLabel, shortDate } from '@/lib/rentLedger'
+import { TransferBedDialog } from '@/components/BedDialogs'
 import { StoreAccountPaymentDialog } from '@/components/StoreAccountPaymentDialog'
 
 type FilterTab = 'all' | 'active' | 'checked_out'
@@ -40,7 +42,7 @@ export function ResidentsPage() {
   const navigate = useNavigate()
   const {
     residents, payments, rentDueList, resetResidentPin, markAdvanceReceived, setResidentNotice,
-    cashAccounts, accountByKind, rentChangesFor, deletePayment,
+    cashAccounts, accountByKind, rentChangesFor, deletePayment, transfersFor,
   } = useDemoData()
   const { isAdmin } = useAuth()
   const { run, busy } = useAction()
@@ -51,6 +53,8 @@ export function ResidentsPage() {
   const [showRentDialog, setShowRentDialog] = useState(false)
   const [showNoticeDialog, setShowNoticeDialog] = useState(false)
   const [showStorePay, setShowStorePay] = useState(false)
+  const [showJoinDateDialog, setShowJoinDateDialog] = useState(false)
+  const [showTransferDialog, setShowTransferDialog] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<Payment | null>(null)
   // Which account a late advance is received into; empty means Rent Cash
   const [advanceAccountId, setAdvanceAccountId] = useState('')
@@ -251,8 +255,40 @@ export function ResidentsPage() {
               <div className="grid grid-cols-2 gap-x-6 gap-y-2">
                 <div><p className="text-muted-foreground">Room</p><p className="font-medium">{selected.bed?.room?.room_no || '—'}</p></div>
                 <div><p className="text-muted-foreground">Bed</p><p className="font-medium">{selected.bed?.bed_label}</p></div>
+                {transfersFor(selected.id).length > 0 && (
+                  <div className="col-span-2 rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                    <p className="font-medium text-foreground">Bed moves</p>
+                    {transfersFor(selected.id).map(t => (
+                      <p key={t.id}>
+                        {formatDate(t.transferred_on)}: {t.from_label} → {t.to_label}
+                        {t.new_rent !== t.old_rent ? ` · rent ${formatCurrency(t.old_rent)} → ${formatCurrency(t.new_rent)}` : ''}
+                        {t.note ? ` · ${t.note}` : ''}
+                        {t.transferred_by_name ? ` · by ${t.transferred_by_name}` : ''}
+                      </p>
+                    ))}
+                  </div>
+                )}
                 <div><p className="text-muted-foreground">Phone</p><p className="font-medium">{selected.application?.phone}</p></div>
-                <div><p className="text-muted-foreground">Check-in</p><p className="font-medium">{formatDate(selected.check_in_date)}</p></div>
+                <div>
+                  <p className="text-muted-foreground">Joined on</p>
+                  <p className="font-medium">
+                    {formatDate(selected.check_in_date)}
+                    {isAdmin && (selected.status === 'active' || selected.status === 'notice') && (
+                      <Button type="button" variant="ghost" size="sm" className="ml-1 h-6 px-1.5 text-xs text-primary" onClick={() => setShowJoinDateDialog(true)}>
+                        Change
+                      </Button>
+                    )}
+                  </p>
+                  {(() => {
+                    const due = rentDueList.find(d => d.resident_id === selected.id)
+                    if (!due) return null
+                    return (
+                      <p className="text-xs text-muted-foreground">
+                        Rent due on day {due.due_day} of each month · {due.next_due_date < todayIST() ? 'unpaid since' : due.next_due_date === todayIST() ? 'due today,' : 'next due'} {shortDate(due.next_due_date, true)}
+                      </p>
+                    )
+                  })()}
+                </div>
                 <div>
                   <p className="text-muted-foreground">Monthly Rent</p>
                   <p className="font-medium">
@@ -394,7 +430,7 @@ export function ResidentsPage() {
                     {getResidentPayments(selected.id).map((pay) => (
                       <div key={pay.id} className="flex justify-between items-center p-2 bg-muted/50 rounded">
                         <div>
-                          <p className="font-medium">{formatMonth(pay.period_month)}</p>
+                          <p className="font-medium">{periodLabel(selected.check_in_date, pay.period_month)}</p>
                           <p className="text-xs text-muted-foreground">{formatDate(pay.paid_on)} · {pay.mode} · {pay.receipt_no}</p>
                         </div>
                         <div className="flex items-center gap-1">
@@ -433,6 +469,11 @@ export function ResidentsPage() {
                 >
                   WhatsApp
                 </a>
+                {(selected.status === 'active' || selected.status === 'notice') && (
+                  <Button variant="outline" className="w-full" onClick={() => setShowTransferDialog(true)}>
+                    <ArrowRightLeft className="h-4 w-4 mr-1.5" /> Move to another bed
+                  </Button>
+                )}
                 {selected.status === 'active' && (
                   <Button variant="outline" className="w-full" onClick={() => setShowNoticeDialog(true)}>
                     <CalendarClock className="h-4 w-4 mr-1.5" /> Put on notice
@@ -496,6 +537,8 @@ export function ResidentsPage() {
         <>
           <ChangeRentDialog open={showRentDialog} onClose={() => setShowRentDialog(false)} resident={selected} />
           <NoticeDialog open={showNoticeDialog} onClose={() => setShowNoticeDialog(false)} resident={selected} />
+          <ChangeJoinDateDialog open={showJoinDateDialog} onClose={() => setShowJoinDateDialog(false)} resident={selected} />
+          <TransferBedDialog open={showTransferDialog} onClose={() => setShowTransferDialog(false)} resident={selected} />
           {showStorePay && (
             <StoreAccountPaymentDialog
               open

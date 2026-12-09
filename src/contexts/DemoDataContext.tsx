@@ -5,14 +5,14 @@ import { useAuth } from '@/contexts/AuthContext'
 import * as api from '@/lib/api'
 import { numberToWordsINR } from '@/lib/numberToWords'
 import { currentMonthIST, todayIST, HOSTEL_TIME_ZONE } from '@/lib/utils'
-import { buildRentLedger, ledgerOwed, type RentChange } from '@/lib/rentLedger'
+import { buildRentLedger, ledgerOwed, nextDueDate, type RentChange } from '@/lib/rentLedger'
 import type {
   Application, Bed, Room, RoomType, Flat, Resident, Payment,
   ExpenseCategory, Expense, CashAccount, CashTransaction, CashAccountKind,
   Product, Vendor, Sale, SaleItem, StockMovement, StockPurchase, StockCount,
   DashboardStats, RentDueView, ApplicationStatus, BedStatus, StaffProfile, SalePaymentMode,
   VacatedResident, SettlementType, PaymentMode, RentBreakdownItem, DeductionItem, CheckoutReceipt,
-  AttendanceMovement, Document as ApplicantDocument, StaffRole, StoreAccountPayment,
+  AttendanceMovement, Document as ApplicantDocument, StaffRole, StoreAccountPayment, BedReservation, BedTransfer,
 } from '@/types/database'
 
 /**
@@ -49,7 +49,7 @@ type DataGroup = 'core' | 'money' | 'store' | 'attendance'
 /** Which part of the cache a changed table belongs to (used for live updates). */
 const TABLE_GROUP: Record<string, DataGroup> = {
   room_types: 'core', flats: 'core', rooms: 'core', beds: 'core', applications: 'core', documents: 'core',
-  residents: 'core', staff_profiles: 'core', app_settings: 'core',
+  residents: 'core', staff_profiles: 'core', app_settings: 'core', bed_reservations: 'core', bed_transfers: 'core',
   payments: 'money', expenses: 'money', vendors: 'money', cash_accounts: 'money', cash_transactions: 'money',
   vacated_residents: 'money', checkout_receipts: 'money', store_account_payments: 'money', resident_rent_changes: 'money',
   products: 'store', sales: 'store', sale_items: 'store', stock_movements: 'store', stock_purchases: 'store',
@@ -59,7 +59,7 @@ const TABLE_GROUP: Record<string, DataGroup> = {
 
 const EMPTY_CORE: api.CoreData = {
   roomTypes: [], flats: [], rooms: [], beds: [], applications: [], documentIndex: [], residents: [],
-  staff: [], settings: [], residentDirectory: [],
+  staff: [], settings: [], residentDirectory: [], bedReservations: [], bedTransfers: [],
 }
 const EMPTY_MONEY: api.MoneyData = {
   payments: [], expenseCategories: [], vendors: [], expenses: [], cashAccounts: [], balances: [],
@@ -142,6 +142,22 @@ interface DemoDataContextType {
   resetResidentPin: (residentId: string) => Promise<string>
   markAdvanceReceived: (residentId: string, accountId?: string) => Promise<void>
   changeResidentRent: (residentId: string, newRent: number, effectiveMonth: string) => Promise<void>
+  /** Admin only: correct a joining date; her rent periods and due day follow it */
+  changeJoinDate: (residentId: string, joinDate: string, reason?: string | null) => Promise<void>
+  /** Beds held for people who will join later (active only) */
+  bedReservations: BedReservation[]
+  reservationForBed: (bedId: string) => BedReservation | undefined
+  reserveBed: (args: {
+    bedId: string; applicationId?: string | null; guestName?: string | null; guestPhone?: string | null
+    expectedJoinDate: string; note?: string | null
+  }) => Promise<void>
+  cancelBedReservation: (reservationId: string, reason?: string | null) => Promise<void>
+  /** Past moves of a resident between beds, newest first */
+  transfersFor: (residentId: string) => BedTransfer[]
+  bedTransfers: BedTransfer[]
+  transferResident: (residentId: string, newBedId: string, newRent?: number | null, note?: string | null) => Promise<void>
+  /** The usual monthly rent for a bed: its room type's rate, or the AC rate for an AC room */
+  usualRentForBed: (bedId: string) => number
   setResidentNotice: (residentId: string, onNotice: boolean, expectedDate?: string | null) => Promise<void>
   updateBedStatus: (bedId: string, status: BedStatus) => Promise<void>
   // Money
@@ -270,12 +286,37 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   const checkoutRentRule: 'per_day' | 'full_month' = settings.get('checkout_rent_rule') === 'full_month' ? 'full_month' : 'per_day'
   const acRentPerHead = Number(settings.get('ac_rent_per_head')) || 13000
   const requireAdvanceOnAdmission = settings.get('require_advance_on_admission') === true
+  const usualRentForBed = useCallback((bedId: string) => {
+    const bed = core.beds.find(b => b.id === bedId)
+    const room = core.rooms.find(r => r.id === bed?.room_id)
+    if (!room) return 0
+    if (room.has_ac) return acRentPerHead
+    return Number(core.roomTypes.find(t => t.id === room.room_type_id)?.rent_per_head) || 0
+  }, [core.beds, core.rooms, core.roomTypes, acRentPerHead])
 
   // Occupancy is computed per bed from the residents who hold it, never trusted from a stored flag
+  const bedReservations = useMemo(() => core.bedReservations.filter(r => r.status === 'active'), [core.bedReservations])
+  const reservationByBed = useMemo(() => new Map(bedReservations.map(r => [r.bed_id, r])), [bedReservations])
+  const reservationForBed = useCallback((bedId: string) => reservationByBed.get(bedId), [reservationByBed])
+
+  // A bed that is held shows as occupied, and one with an open reservation shows as reserved
   const beds = useMemo<Bed[]>(() => {
     const held = new Set(core.residents.filter(r => r.status === 'active' || r.status === 'notice').map(r => r.bed_id))
-    return core.beds.map(b => (held.has(b.id) && b.status !== 'occupied' ? { ...b, status: 'occupied' as BedStatus } : b))
-  }, [core.beds, core.residents])
+    return core.beds.map(b => {
+      const status: BedStatus = held.has(b.id) ? 'occupied'
+        : reservationByBed.has(b.id) && b.status !== 'maintenance' ? 'reserved'
+        : b.status === 'reserved' ? 'available'
+        : b.status
+      return status === b.status ? b : { ...b, status }
+    })
+  }, [core.beds, core.residents, reservationByBed])
+
+  const transfersByResident = useMemo(() => {
+    const map = new Map<string, BedTransfer[]>()
+    for (const t of core.bedTransfers) map.set(t.resident_id, [...(map.get(t.resident_id) || []), t])
+    return map
+  }, [core.bedTransfers])
+  const transfersFor = useCallback((residentId: string) => transfersByResident.get(residentId) || [], [transfersByResident])
 
   const applications = useMemo<Application[]>(() => {
     const index = new Map<string, ApplicantDocument[]>()
@@ -510,23 +551,26 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     }
   }, [beds, rooms, roomTypes, applications, residents, payments, attendanceStats])
 
-  // What every staying resident owes, month by month, worked out by the same ledger the checkout uses
+  // What every staying resident owes, period by period, worked out by the same ledger the checkout uses.
+  // Rent runs from the day of the month she joined and falls due on that day.
   const rentDueList = useMemo<RentDueView[]>(() => {
     const month = currentMonthIST()
     const today = todayIST()
     return residents.filter(r => r.status === 'active' || r.status === 'notice').map(r => {
-      const ledger = buildRentLedger({
+      const ledgerInput = {
         checkInDate: r.check_in_date,
         uptoDate: today < r.check_in_date ? r.check_in_date : today,
-        leaving: false,
         monthlyRent: r.monthly_rent,
         rentChanges: rentChangesFor(r.id),
         rule: checkoutRentRule,
         payments: payments.filter(p => p.resident_id === r.id),
-      })
+      }
+      // The period that starts this month is listed even before its due day, so the month's
+      // rent target is complete; it only counts as owed once it has started
+      const ledger = buildRentLedger({ ...ledgerInput, leaving: false, includeThroughMonth: month })
       const thisMonth = ledger.find(row => row.month === month)
       const rentBalance = ledgerOwed(ledger)
-      const monthsOwed = ledger.filter(row => row.balance > 0).map(row => ({ month: row.month, label: row.label, balance: row.balance }))
+      const monthsOwed = ledger.filter(row => row.balance > 0).map(row => ({ month: row.month, label: row.label, balance: row.balance, due_date: row.period_start }))
       const storeDues = storeDueFor(r.id)
       return {
         resident_id: r.id,
@@ -539,6 +583,8 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
         rent_balance: rentBalance,
         arrears: rentBalance - (thisMonth?.balance ?? 0),
         months_owed: monthsOwed,
+        next_due_date: nextDueDate(ledgerInput),
+        due_day: Number(r.check_in_date.slice(8, 10)) || 1,
         balance: rentBalance + storeDues,
         store_dues: storeDues,
         phone: r.application?.phone || '',
@@ -696,6 +742,32 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     await refresh('core', 'money')
   }, [refresh])
 
+  const changeJoinDate = useCallback(async (residentId: string, joinDate: string, reason?: string | null) => {
+    await api.changeJoinDate(residentId, joinDate, reason || null)
+    await refresh('core', 'money')
+  }, [refresh])
+
+  const reserveBed = useCallback(async (args: {
+    bedId: string; applicationId?: string | null; guestName?: string | null; guestPhone?: string | null
+    expectedJoinDate: string; note?: string | null
+  }) => {
+    await api.reserveBed({
+      bedId: args.bedId, applicationId: args.applicationId || null, guestName: args.guestName || null,
+      guestPhone: args.guestPhone || null, expectedJoinDate: args.expectedJoinDate, note: args.note || null,
+    })
+    await refresh('core')
+  }, [refresh])
+
+  const cancelBedReservation = useCallback(async (reservationId: string, reason?: string | null) => {
+    await api.cancelBedReservation(reservationId, reason || null)
+    await refresh('core')
+  }, [refresh])
+
+  const transferResident = useCallback(async (residentId: string, newBedId: string, newRent?: number | null, note?: string | null) => {
+    await api.transferResident(residentId, newBedId, newRent ?? null, note || null)
+    await refresh('core', 'money')
+  }, [refresh])
+
   const setResidentNotice = useCallback(async (residentId: string, onNotice: boolean, expectedDate?: string | null) => {
     await api.setResidentNotice(residentId, onNotice, expectedDate || null)
     await refresh('core')
@@ -843,7 +915,8 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     dashboardStats, rentDueList, deletedPayments, cancelledSales,
     storeAccountPayments: money.storeAccountPayments, storeDueFor, rentChangesFor, advancesHeld,
     refreshApplications, loadApplicationDocuments, updateApplicationStatus, updateApplicationDetails,
-    allocateBed, vacateResident, resetResidentPin, markAdvanceReceived, changeResidentRent, setResidentNotice, updateBedStatus,
+    allocateBed, vacateResident, resetResidentPin, markAdvanceReceived, changeResidentRent, changeJoinDate, setResidentNotice, updateBedStatus,
+    bedReservations, reservationForBed, reserveBed, cancelBedReservation, transfersFor, bedTransfers: core.bedTransfers, transferResident, usualRentForBed,
     addPayment, addExpense, deletePayment, cancelExpense, settleStoreAccount, topUpCash, recordCashCount,
     addProduct, updateProduct, addVendor, recordSale, recordPurchase, recordStockAdjustment, recordDamageExpiry, cancelSale,
     updateRoomType, updateRoomConfig, addBedToRoom, removeBedFromRoom, toggleRoomAC,

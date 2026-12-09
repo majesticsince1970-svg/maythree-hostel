@@ -5,9 +5,14 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { cn, formatCurrency, formatDate } from '@/lib/utils'
-import type { Bed } from '@/types/database'
-import { BedDouble, Layers, Snowflake, Phone, MessageCircle, User, Briefcase, LogOut, CalendarCheck, Building2 } from 'lucide-react'
+import { cn, formatCurrency, formatDate, todayIST } from '@/lib/utils'
+import type { Bed, BedReservation } from '@/types/database'
+import { ReserveBedDialog, TransferBedDialog } from '@/components/BedDialogs'
+import { CancelEntryDialog } from '@/components/CancelEntryDialog'
+import { useAuth } from '@/contexts/AuthContext'
+import { useAction } from '@/lib/useAction'
+import { useToast } from '@/components/ui/toast'
+import { BedDouble, Layers, Snowflake, Phone, MessageCircle, User, Briefcase, LogOut, CalendarCheck, Building2, CalendarClock, ArrowRightLeft } from 'lucide-react'
 
 const statusColors: Record<string, string> = {
   available: 'bg-green-100 text-green-800 border-green-300 hover:bg-green-200',
@@ -24,9 +29,27 @@ const statusDots: Record<string, string> = {
 }
 
 export function RoomsPage() {
-  const { rooms, beds, flats, roomTypes, residents, acRooms, acRentPerHead } = useDemoData()
+  const { rooms, beds, flats, roomTypes, residents, acRooms, acRentPerHead, bedReservations, reservationForBed, cancelBedReservation } = useDemoData()
+  const { profile } = useAuth()
+  const { run } = useAction()
+  const { addToast } = useToast()
+  const canManageBeds = profile?.role === 'admin' || profile?.role === 'staff'
   const [, setSearchParams] = useSearchParams()
-  const [selectedBed, setSelectedBed] = useState<Bed | null>(null)
+  const [selectedBedSnapshot, setSelectedBed] = useState<Bed | null>(null)
+  // Read the live bed so its status changes as soon as it is reserved, released or filled
+  const selectedBed = selectedBedSnapshot ? beds.find(b => b.id === selectedBedSnapshot.id) || selectedBedSnapshot : null
+  const [reserveBedId, setReserveBedId] = useState<string | null>(null)
+  const [reserveOpen, setReserveOpen] = useState(false)
+  const [cancelTarget, setCancelTarget] = useState<BedReservation | null>(null)
+  const [transferOpen, setTransferOpen] = useState(false)
+  const today = todayIST()
+  const bedName = (bedId: string) => {
+    const bed = beds.find(b => b.id === bedId)
+    const room = rooms.find(r => r.id === bed?.room_id)
+    return `Room ${room?.room_no || '—'} · Bed ${bed?.bed_label || '—'}`
+  }
+  const selectedReservation = selectedBed ? reservationForBed(selectedBed.id) : undefined
+  const sortedReservations = [...bedReservations].sort((a, b) => a.expected_join_date.localeCompare(b.expected_join_date))
   const [filter, setFilter] = useState<string>('all')
 
   // Group rooms by section
@@ -120,6 +143,11 @@ export function RoomsPage() {
           <p className="text-sm text-muted-foreground">{total} beds · {available} vacant · {occupied} occupied{reserved > 0 ? ` · ${reserved} reserved` : ''}</p>
         </div>
         <div className="flex items-center gap-2">
+          {canManageBeds && (
+            <Button variant="outline" className="h-10" onClick={() => { setReserveBedId(null); setReserveOpen(true) }}>
+              <CalendarClock className="h-4 w-4" /> Reserve a bed
+            </Button>
+          )}
           <select aria-label="Show beds" value={filter} onChange={(e) => setFilter(e.target.value)} className="flex h-10 rounded-md border border-input bg-background px-3 py-1 text-sm">
             <option value="all">All Beds</option>
             <option value="available">Available</option>
@@ -143,6 +171,42 @@ export function RoomsPage() {
           <span>AC Room</span>
         </div>
       </div>
+
+      {/* Beds being held for people who will join later */}
+      {sortedReservations.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <CalendarClock className="h-4 w-4" /> Reserved beds ({sortedReservations.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {sortedReservations.map(r => {
+              const overdue = r.expected_join_date < today
+              return (
+                <div key={r.id} className="flex flex-col gap-2 rounded-lg border p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="font-medium">
+                      {bedName(r.bed_id)} <span className="font-normal text-muted-foreground">held for</span> {r.guest_name}
+                      {r.guest_phone ? <span className="font-normal text-muted-foreground"> · {r.guest_phone}</span> : null}
+                    </p>
+                    <p className={cn('text-xs', overdue ? 'text-destructive font-medium' : 'text-muted-foreground')}>
+                      {overdue ? `Was due to join on ${formatDate(r.expected_join_date)} — has not joined yet` : `Joining on ${formatDate(r.expected_join_date)}`}
+                      {r.note ? ` · ${r.note}` : ''}
+                      {r.reserved_by_name ? ` · reserved by ${r.reserved_by_name}` : ''}
+                    </p>
+                  </div>
+                  {canManageBeds && (
+                    <Button variant="outline" size="sm" className="shrink-0" onClick={() => setCancelTarget(r)}>
+                      Cancel reservation
+                    </Button>
+                  )}
+                </div>
+              )
+            })}
+          </CardContent>
+        </Card>
+      )}
 
       {/* Floor 2 */}
       <Card>
@@ -332,14 +396,50 @@ export function RoomsPage() {
                       <LogOut className="h-4 w-4" /> Check out
                     </Button>
                   </div>
+                  {canManageBeds && (
+                    <Button variant="outline" className="w-full" onClick={() => setTransferOpen(true)}>
+                      <ArrowRightLeft className="h-4 w-4" /> Move to another bed
+                    </Button>
+                  )}
                 </div>
               )}
 
               {/* If available, show ready to assign */}
               {selectedBed.status === 'available' && (
-                <div className="p-4 bg-green-50 rounded-lg text-center">
-                  <p className="text-green-800 font-medium">Vacant — ready to allocate</p>
-                  <p className="text-sm text-green-700 mt-1">Approve an application under New Admissions, then pick this bed.</p>
+                <div className="p-4 bg-green-50 rounded-lg text-center space-y-3">
+                  <div>
+                    <p className="text-green-800 font-medium">Vacant — ready to allocate</p>
+                    <p className="text-sm text-green-700 mt-1">Approve an application under New Admissions, then pick this bed.</p>
+                  </div>
+                  {canManageBeds && (
+                    <Button variant="outline" className="w-full bg-white" onClick={() => { setReserveBedId(selectedBed.id); setReserveOpen(true) }}>
+                      <CalendarClock className="h-4 w-4" /> Reserve for someone joining later
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {/* Reserved: who it is held for and until when */}
+              {selectedBed.status === 'reserved' && selectedReservation && (
+                <div className="rounded-lg border border-yellow-300 bg-yellow-50 p-4 space-y-3 text-sm">
+                  <div>
+                    <p className="font-semibold text-yellow-900">Held for {selectedReservation.guest_name}</p>
+                    {selectedReservation.guest_phone && <p className="text-yellow-900">{selectedReservation.guest_phone}</p>}
+                    <p className={cn('mt-1', selectedReservation.expected_join_date < today ? 'font-medium text-destructive' : 'text-yellow-800')}>
+                      {selectedReservation.expected_join_date < today
+                        ? `Was due to join on ${formatDate(selectedReservation.expected_join_date)} — has not joined yet`
+                        : `Joining on ${formatDate(selectedReservation.expected_join_date)}`}
+                    </p>
+                    {selectedReservation.note && <p className="text-yellow-800">{selectedReservation.note}</p>}
+                    <p className="mt-1 text-xs text-yellow-800">
+                      When she arrives, allocate this bed to her under New Admissions. Cancel the reservation to offer the bed to someone else.
+                    </p>
+                  </div>
+                  {canManageBeds && (
+                    <Button variant="outline" className="w-full bg-white" onClick={() => setCancelTarget(selectedReservation)}>
+                      Cancel reservation
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
@@ -347,6 +447,29 @@ export function RoomsPage() {
         )}
       </Dialog>
 
+      <ReserveBedDialog open={reserveOpen} onClose={() => setReserveOpen(false)} bedId={reserveBedId} />
+      {bedResident && (
+        <TransferBedDialog
+          open={transferOpen}
+          onClose={() => { setTransferOpen(false); setSelectedBed(null) }}
+          resident={bedResident}
+        />
+      )}
+      <CancelEntryDialog
+        open={!!cancelTarget}
+        onClose={() => setCancelTarget(null)}
+        reasonRequired={false}
+        title={cancelTarget ? `Cancel the reservation for ${cancelTarget.guest_name}?` : 'Cancel reservation?'}
+        description={cancelTarget ? `${bedName(cancelTarget.bed_id)} will be vacant again and can be given to someone else.` : ''}
+        confirmLabel="Cancel reservation"
+        onConfirm={async (reason) => {
+          if (!cancelTarget) return false
+          const target = cancelTarget
+          const result = await run(() => cancelBedReservation(target.id, reason || null), 'Reservation not cancelled')
+          if (result.ok) addToast({ type: 'success', title: 'Reservation cancelled', description: `${bedName(target.bed_id)} is vacant again.` })
+          return result.ok
+        }}
+      />
     </div>
   )
 }

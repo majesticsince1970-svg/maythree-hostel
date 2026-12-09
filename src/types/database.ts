@@ -119,6 +119,11 @@ export interface RentBreakdownItem {
   is_current_month?: boolean
   days_stayed?: number
   total_days?: number
+  /** First and last day of this rent period (YYYY-MM-DD). The rent for it is due on the first day. */
+  period_start?: string
+  period_end?: string
+  /** The period has not started yet, so nothing is owed for it */
+  not_due_yet?: boolean
 }
 
 export interface DeductionItem {
@@ -457,8 +462,12 @@ export interface RentDueView {
   rent_balance: number
   /** Rent owed for months before this one */
   arrears: number
-  /** The unpaid months, oldest first */
-  months_owed: { month: string; label: string; balance: number }[]
+  /** The unpaid rent periods, oldest first */
+  months_owed: { month: string; label: string; balance: number; due_date?: string }[]
+  /** The day her next unpaid rent falls due (in the past when she is overdue) */
+  next_due_date: string
+  /** The day of the month her rent falls due */
+  due_day: number
 }
 
 /** Money received against a resident's store account (purchases billed "on account") */
@@ -472,6 +481,39 @@ export interface StoreAccountPayment {
   account_id: string | null
   recorded_by_name: string | null
   checkout_receipt_no: string | null
+}
+
+/** A vacant bed held for someone who will join on a later date */
+export interface BedReservation {
+  id: string
+  bed_id: string
+  application_id: string | null
+  guest_name: string
+  guest_phone: string | null
+  expected_join_date: string
+  note: string | null
+  status: 'active' | 'fulfilled' | 'cancelled'
+  reserved_by_name: string | null
+  created_at: string
+  closed_at: string | null
+  closed_by_name: string | null
+  close_reason: string | null
+}
+
+/** One move of a resident from one bed to another */
+export interface BedTransfer {
+  id: string
+  resident_id: string
+  from_bed_id: string
+  to_bed_id: string
+  from_label: string
+  to_label: string
+  transferred_on: string
+  old_rent: number
+  new_rent: number
+  note: string | null
+  transferred_by_name: string | null
+  created_at: string
 }
 
 export interface ResidentRentChange {
