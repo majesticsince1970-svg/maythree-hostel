@@ -45,7 +45,7 @@ export interface VacateResidentParams {
   processedBy?: string
 }
 
-type DataGroup = 'core' | 'money' | 'store' | 'attendance'
+type DataGroup = 'core' | 'money' | 'store' | 'attendance' | 'ledger'
 
 /** Which part of the cache a changed table belongs to (used for live updates). */
 const TABLE_GROUP: Record<string, DataGroup> = {
@@ -57,6 +57,8 @@ const TABLE_GROUP: Record<string, DataGroup> = {
   products: 'store', sales: 'store', sale_items: 'store', stock_movements: 'store', stock_purchases: 'store',
   stock_purchase_items: 'store', stock_counts: 'store',
   attendance_movements: 'attendance',
+  // The books are read on demand by the accounts screens (src/lib/useLedger.ts)
+  ledger_accounts: 'ledger', journal_entries: 'ledger',
 }
 
 const EMPTY_CORE: api.CoreData = {

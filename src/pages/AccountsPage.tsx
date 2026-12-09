@@ -4,19 +4,21 @@ import { ExpensesPage } from '@/pages/ExpensesPage'
 import { CashPage } from '@/pages/CashPage'
 import { CapitalPage } from '@/pages/CapitalPage'
 import { GstPage } from '@/pages/GstPage'
+import { ChartOfAccountsPage } from '@/pages/ChartOfAccountsPage'
 import { useAuth } from '@/contexts/AuthContext'
 import { ModuleTabs, PageHeader, type ModuleTab } from '@/components/ModuleTabs'
-import { Landmark, CreditCard, Receipt, Wallet, HandCoins, Percent } from 'lucide-react'
+import { Landmark, CreditCard, Receipt, Wallet, HandCoins, Percent, ListTree } from 'lucide-react'
 
 const baseTabs: ModuleTab[] = [
   { value: 'payments', label: 'Rent Collection', icon: CreditCard },
   { value: 'expenses', label: 'Expenses', icon: Receipt },
   { value: 'cash', label: 'Cash & Bank Book', icon: Wallet },
 ]
-// Capital, loans and GST belong to the accounts department (and the admin)
+// Capital, loans, GST and the account books belong to the accounts department (and the admin)
 const accountsTabs: ModuleTab[] = [
   { value: 'capital', label: 'Capital & Loans', icon: HandCoins },
   { value: 'gst', label: 'GST', icon: Percent },
+  { value: 'chart', label: 'Chart of Accounts', icon: ListTree },
 ]
 
 export function AccountsPage() {
@@ -30,7 +32,7 @@ export function AccountsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Accounts"
-        description={isAccounts ? 'Rent collection, expenses, cash and bank, capital, loans and GST' : 'Rent collection, hostel expenses, cash, bank and UPI balances'}
+        description={isAccounts ? 'Rent collection, expenses, cash and bank, capital, loans, GST and the account books' : 'Rent collection, hostel expenses, cash, bank and UPI balances'}
         icon={Landmark}
       />
 
@@ -46,6 +48,7 @@ export function AccountsPage() {
       {currentTab === 'cash' && <CashPage />}
       {currentTab === 'capital' && <CapitalPage />}
       {currentTab === 'gst' && <GstPage />}
+      {currentTab === 'chart' && <ChartOfAccountsPage />}
     </div>
   )
 }

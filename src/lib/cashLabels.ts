@@ -17,6 +17,7 @@ export const CASH_SOURCE_LABEL: Record<CashSource, string> = {
   reversal: 'Deleted or cancelled entry',
   capital: 'Owner\'s capital',
   loan: 'Loan',
+  journal: 'Journal voucher',
 }
 
 export function cashSourceLabel(source: string): string {

@@ -8,7 +8,7 @@ export type ExpenseStatus = 'recorded' | 'approved' | 'rejected'
 export type CashDirection = 'in' | 'out'
 export type CashSource =
   | 'opening' | 'top_up' | 'expense' | 'rent_payment' | 'store_sale' | 'transfer' | 'bank_deposit' | 'adjustment'
-  | 'advance' | 'checkout' | 'stock_purchase' | 'store_account' | 'reversal' | 'capital' | 'loan'
+  | 'advance' | 'checkout' | 'stock_purchase' | 'store_account' | 'reversal' | 'capital' | 'loan' | 'journal'
 export type CashAccountKind = 'petty_cash' | 'store_counter' | 'rent_collection' | 'bank' | 'upi'
 export type StockMovementType = 'purchase' | 'sale' | 'return' | 'damage' | 'expiry' | 'adjustment'
 export type SalePaymentMode = 'cash' | 'UPI' | 'on_account'

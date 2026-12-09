@@ -8,6 +8,10 @@ import type {
   RentBreakdownItem, DeductionItem, SettlementType, StoreAccountPayment, ResidentRentChange,
   BedReservation, BedTransfer, CapitalParty, CapitalEntry, CapitalEntryKind, CapitalPartyType, GstSettings,
 } from '@/types/database'
+import type {
+  LedgerAccount, LedgerAccountType, TrialBalanceRow, AccountLedger, VoucherSummary, Voucher, VoucherLineInput,
+  ManualVoucherType, BooksStatus, OpeningBalances, YearCloseResult,
+} from '@/types/ledger'
 
 /**
  * Every read and write to the hostel database goes through this file.
@@ -659,6 +663,111 @@ export function setBillGst(args: {
     p_bill_type: args.billType, p_bill_id: args.billId, p_gst_amount: args.gstAmount, p_gst_rate: args.gstRate,
     p_is_igst: args.isIgst, p_itc_eligible: args.itcEligible, p_supplier_gstin: args.supplierGstin,
   })
+}
+
+// ───────────────────────────── General ledger (migration 033) ─────────────────────────────
+// Every money function above posts its own balanced voucher on the server. These calls read the
+// books and make the entries only an accountant makes by hand. All of them are refused by the
+// database unless the signed-in user is an admin or in the accounts department.
+
+const num = (value: unknown): number => {
+  const n = Number(value)
+  return Number.isFinite(n) ? n : 0
+}
+
+export async function fetchTrialBalance(from: string, to: string): Promise<TrialBalanceRow[]> {
+  const rows = await rpc<TrialBalanceRow[]>('gl_trial_balance', { p_from: from, p_to: to })
+  return (rows || []).map(r => ({
+    ...r,
+    opening: num(r.opening), debit: num(r.debit), credit: num(r.credit),
+    closing_debit: num(r.closing_debit), closing_credit: num(r.closing_credit),
+  }))
+}
+
+export async function fetchAccountLedger(accountId: string, from: string, to: string): Promise<AccountLedger> {
+  const data = await rpc<AccountLedger>('gl_account_ledger', { p_account_id: accountId, p_from: from, p_to: to })
+  return {
+    account: data.account,
+    opening: num(data.opening),
+    lines: (data.lines || []).map(l => ({ ...l, debit: num(l.debit), credit: num(l.credit) })),
+  }
+}
+
+export function saveLedgerAccount(args: {
+  id: string | null; code: string; name: string; accountType: LedgerAccountType; subgroup: string; note: string | null; isActive: boolean
+}): Promise<LedgerAccount> {
+  return rpc<LedgerAccount>('save_ledger_account', {
+    p_id: args.id, p_code: args.code, p_name: args.name, p_account_type: args.accountType,
+    p_subgroup: args.subgroup, p_note: args.note, p_is_active: args.isActive,
+  })
+}
+
+export async function fetchVouchers(from: string, to: string, kind: 'all' | 'manual' | 'auto'): Promise<VoucherSummary[]> {
+  const rows = await rpc<VoucherSummary[]>('gl_list_vouchers', { p_from: from, p_to: to, p_kind: kind, p_limit: 1000 })
+  return (rows || []).map(v => ({ ...v, total: num(v.total), line_count: num(v.line_count) }))
+}
+
+export async function fetchVoucher(entryId: string): Promise<Voucher> {
+  const v = await rpc<Voucher>('gl_voucher', { p_entry_id: entryId })
+  return { ...v, total: num(v.total), lines: (v.lines || []).map(l => ({ ...l, debit: num(l.debit), credit: num(l.credit) })) }
+}
+
+export function postJournalVoucher(args: {
+  entryDate: string; entryType: ManualVoucherType; narration: string; lines: VoucherLineInput[]
+}): Promise<VoucherSummary> {
+  return rpc<VoucherSummary>('post_journal_voucher', {
+    p_entry_date: args.entryDate, p_entry_type: args.entryType, p_narration: args.narration, p_lines: args.lines,
+  })
+}
+
+export function reverseJournalVoucher(entryId: string, reason: string, date: string | null): Promise<VoucherSummary> {
+  return rpc<VoucherSummary>('reverse_journal_voucher', { p_entry_id: entryId, p_reason: reason, p_date: date })
+}
+
+export async function fetchBooksStatus(): Promise<BooksStatus> {
+  const s = await rpc<BooksStatus>('gl_books_status')
+  return {
+    ...s,
+    fy_start_month: num(s.fy_start_month) || 4,
+    voucher_count: num(s.voucher_count),
+    unposted_count: num(s.unposted_count),
+    suspense_balance: num(s.suspense_balance),
+    closed_years: s.closed_years || [],
+    cash_accounts: (s.cash_accounts || []).map(a => ({ ...a, cash_book: num(a.cash_book), ledger: num(a.ledger) })),
+    errors: s.errors || [],
+  }
+}
+
+export async function fetchOpeningBalances(): Promise<OpeningBalances> {
+  const data = await rpc<OpeningBalances>('get_opening_balances')
+  return {
+    ...data,
+    accounts: (data.accounts || []).map(a => ({
+      ...a, opening: num(a.opening), suggested: a.suggested === null || a.suggested === undefined ? null : num(a.suggested),
+    })),
+  }
+}
+
+export function saveOpeningBalances(balances: { account_id: string; debit: number; credit: number }[]): Promise<VoucherSummary | null> {
+  return rpc<VoucherSummary | null>('save_opening_balances', { p_balances: balances })
+}
+
+export function setBooksLock(lockedUntil: string | null): Promise<void> {
+  return rpc<void>('set_books_lock', { p_locked_until: lockedUntil })
+}
+
+export async function closeFinancialYear(yearEnd: string): Promise<YearCloseResult> {
+  const r = await rpc<YearCloseResult>('close_financial_year', { p_year_end: yearEnd })
+  return { ...r, profit: num(r.profit) }
+}
+
+export function reopenFinancialYear(yearEnd: string): Promise<void> {
+  return rpc<void>('reopen_financial_year', { p_year_end: yearEnd })
+}
+
+/** Posts any cash-book line the ledger does not have yet. Returns how many vouchers were written. */
+export function postMissingToLedger(): Promise<number> {
+  return rpc<number>('gl_post_missing')
 }
 
 export async function saveSetting(key: string, value: unknown, userId: string | undefined): Promise<void> {
