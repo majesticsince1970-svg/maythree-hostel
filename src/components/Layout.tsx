@@ -14,7 +14,7 @@ import {
   Landmark, Store, BarChart3, Settings,
   LogOut, Menu, X,
   ClipboardList, QrCode, CreditCard, Receipt, Wallet,
-  ShoppingCart, Package, TruckIcon, ClipboardCheck,
+  ShoppingCart, Package, TruckIcon, ClipboardCheck, ListTree, BookOpenText, CalendarCheck,
   Tablet, UserCheck, UserMinus, AlertTriangle, KeyRound, HandCoins, Percent
 } from 'lucide-react'
 
@@ -99,6 +99,9 @@ const navModules: NavModule[] = [
       { path: '/accounts?tab=cash', label: 'Cash & Bank Book', icon: Wallet },
       { path: '/accounts?tab=capital', label: 'Capital & Loans', icon: HandCoins, roles: ['admin', 'accountant'] },
       { path: '/accounts?tab=gst', label: 'GST', icon: Percent, roles: ['admin', 'accountant'] },
+      { path: '/accounts?tab=chart', label: 'Chart of Accounts', icon: ListTree, roles: ['admin', 'accountant'] },
+      { path: '/accounts?tab=journal', label: 'Journal', icon: BookOpenText, roles: ['admin', 'accountant'] },
+      { path: '/accounts?tab=books', label: 'Opening & Year-End', icon: CalendarCheck, roles: ['admin', 'accountant'] },
     ]
   },
   {

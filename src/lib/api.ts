@@ -675,6 +675,11 @@ const num = (value: unknown): number => {
   return Number.isFinite(n) ? n : 0
 }
 
+/** The chart of accounts as stored (row level security lets only the accounts department read it). */
+export function fetchLedgerAccounts(): Promise<LedgerAccount[]> {
+  return selectRows<LedgerAccount>('ledger_accounts', { orderBy: 'code' })
+}
+
 export async function fetchTrialBalance(from: string, to: string): Promise<TrialBalanceRow[]> {
   const rows = await rpc<TrialBalanceRow[]>('gl_trial_balance', { p_from: from, p_to: to })
   return (rows || []).map(r => ({

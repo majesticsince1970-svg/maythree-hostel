@@ -24,6 +24,12 @@ export function useBooksStatus() {
   return useQuery({ queryKey: [...LEDGER, 'status', userId], queryFn: api.fetchBooksStatus, enabled: allowed, ...common })
 }
 
+/** The chart of accounts without balances: for account pickers. */
+export function useLedgerAccounts() {
+  const { userId, allowed } = useLedgerUser()
+  return useQuery({ queryKey: [...LEDGER, 'accounts', userId], queryFn: api.fetchLedgerAccounts, enabled: allowed, ...common })
+}
+
 /** Every account with its opening balance and movement between two dates. */
 export function useTrialBalance(from: string | null, to: string | null) {
   const { userId, allowed } = useLedgerUser()

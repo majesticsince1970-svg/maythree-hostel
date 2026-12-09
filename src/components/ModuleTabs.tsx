@@ -18,7 +18,7 @@ interface ModuleTabsProps {
 
 /**
  * Section switcher used at the top of each module.
- * On phones it scrolls sideways in a single row instead of wrapping onto several lines.
+ * On phones it scrolls sideways in a single row; on wider screens a long list wraps onto a second row.
  */
 export function ModuleTabs({ tabs, value, onChange, label, className }: ModuleTabsProps) {
   return (
@@ -26,7 +26,7 @@ export function ModuleTabs({ tabs, value, onChange, label, className }: ModuleTa
       role="tablist"
       aria-label={label}
       className={cn(
-        "no-print -mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 scrollbar-none sm:mx-0 sm:w-fit sm:max-w-full sm:rounded-xl sm:border sm:bg-card sm:p-1.5 sm:shadow-sm",
+        "no-print -mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 scrollbar-none sm:mx-0 sm:w-fit sm:max-w-full sm:flex-wrap sm:rounded-xl sm:border sm:bg-card sm:p-1.5 sm:shadow-sm",
         className
       )}
     >

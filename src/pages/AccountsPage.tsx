@@ -5,9 +5,11 @@ import { CashPage } from '@/pages/CashPage'
 import { CapitalPage } from '@/pages/CapitalPage'
 import { GstPage } from '@/pages/GstPage'
 import { ChartOfAccountsPage } from '@/pages/ChartOfAccountsPage'
+import { JournalPage } from '@/pages/JournalPage'
+import { BooksPage } from '@/pages/BooksPage'
 import { useAuth } from '@/contexts/AuthContext'
 import { ModuleTabs, PageHeader, type ModuleTab } from '@/components/ModuleTabs'
-import { Landmark, CreditCard, Receipt, Wallet, HandCoins, Percent, ListTree } from 'lucide-react'
+import { Landmark, CreditCard, Receipt, Wallet, HandCoins, Percent, ListTree, BookOpenText, CalendarCheck } from 'lucide-react'
 
 const baseTabs: ModuleTab[] = [
   { value: 'payments', label: 'Rent Collection', icon: CreditCard },
@@ -19,6 +21,8 @@ const accountsTabs: ModuleTab[] = [
   { value: 'capital', label: 'Capital & Loans', icon: HandCoins },
   { value: 'gst', label: 'GST', icon: Percent },
   { value: 'chart', label: 'Chart of Accounts', icon: ListTree },
+  { value: 'journal', label: 'Journal', icon: BookOpenText },
+  { value: 'books', label: 'Opening & Year-End', icon: CalendarCheck },
 ]
 
 export function AccountsPage() {
@@ -49,6 +53,8 @@ export function AccountsPage() {
       {currentTab === 'capital' && <CapitalPage />}
       {currentTab === 'gst' && <GstPage />}
       {currentTab === 'chart' && <ChartOfAccountsPage />}
+      {currentTab === 'journal' && <JournalPage />}
+      {currentTab === 'books' && <BooksPage />}
     </div>
   )
 }
