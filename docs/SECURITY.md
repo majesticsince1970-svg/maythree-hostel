@@ -29,6 +29,26 @@ Last updated: 9 December 2026.
   in a single transaction. Staff cannot insert into those tables directly.
 - Balances and stock levels are never stored; they are summed from the cash book and the stock
   movements (`v_cash_balances`, `v_stock_levels`).
+- The general ledger (migration 033) is a second, double-entry record of the same money. Every
+  money function above also posts one balanced voucher (`journal_entries`, `journal_lines`) in the
+  same transaction, from the books start date (1 Dec 2026) onwards. If a posting ever fails, the
+  day's work still goes through and the failure is listed under Accounts → Opening & Year-End,
+  where "Post missing lines" retries it. Account balances are never stored; the Chart of Accounts,
+  the account ledgers, the trial balance, the Profit & Loss and the Balance Sheet are summed from
+  the voucher lines each time.
+- Vouchers cannot be edited or deleted by anyone. A mistake is corrected by a reversing voucher
+  (`reverse_journal_voucher()`); only vouchers entered by hand can be reversed there — an automatic
+  one is reversed by cancelling the receipt, expense or sale it came from.
+- The ledger tables can be read only by admin and accounts, and written only through database
+  functions that check the role: `save_ledger_account`, `post_journal_voucher`,
+  `reverse_journal_voucher`, `save_opening_balances`, `set_books_lock`, `close_financial_year`.
+  Hostel staff and store staff cannot see the Chart of Accounts, the Journal, Opening & Year-End
+  or the financial statements. Moving a lock date back, removing it and reopening a closed year
+  (`reopen_financial_year`) are admin only.
+- A journal voucher that touches a cash or bank account also writes the cash book line, and is
+  refused if the account does not hold enough money. Locking the accounts up to a date, or closing
+  a financial year (1 April to 31 March), stops anything dated on or before that day from being
+  added, cancelled or reversed.
 - The public admission form is not signed in. It can only call `submit_application` and
   `add_application_document` and read `v_public_room_options`. It cannot read any table.
 
@@ -99,5 +119,9 @@ Last updated: 9 December 2026.
   staying (register of 30 Nov 2026). It cannot be called through the API. The residents' details
   were passed to it directly and are not stored in this repository. Rent paid before the app is
   kept as receipts numbered `REG-…` with no cash book lines.
+- `032` and `033` (new enum values, then the general ledger) were applied to the live project as
+  written. `033` created the chart of accounts and posted the vouchers for everything already
+  recorded since 1 Dec 2026; opening balances as at 30 Nov 2026 are entered by the owner or the
+  accountant under Accounts → Opening & Year-End and are not stored in this repository.
 - The `staff-admin` Edge Function is deployed with gateway JWT verification off, because it checks
   the caller's session and admin role itself on every request.

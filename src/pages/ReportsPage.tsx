@@ -15,9 +15,11 @@ import type { CheckoutReceipt } from '@/types/database'
 import {
   BarChart3, Download, TrendingUp, TrendingDown, IndianRupee,
   Utensils, BedDouble, ShoppingBag, PieChart, Printer, Search,
-  ReceiptText, FileSpreadsheet
+  ReceiptText, FileSpreadsheet, Scale
 } from 'lucide-react'
 import { exportToCsv } from '@/lib/csv'
+import { useAuth } from '@/contexts/AuthContext'
+import { FinancialStatements } from '@/components/ledger/FinancialStatements'
 
 
 export function ReportsPage() {
@@ -36,7 +38,8 @@ export function ReportsPage() {
   } = useDemoData()
   const [selectedMonth, setSelectedMonth] = useState(() => currentMonthIST())
   const statementPrintRef = useRef<HTMLDivElement>(null)
-  const [activeTab, setActiveTab] = useState<'financials' | 'checkout_receipts'>('financials')
+  const { isAccounts } = useAuth()
+  const [activeTab, setActiveTab] = useState<'financials' | 'checkout_receipts' | 'statements'>('financials')
   const [receiptSearch, setReceiptSearch] = useState('')
   const [selectedReceipt, setSelectedReceipt] = useState<CheckoutReceipt | null>(null)
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false)
@@ -203,7 +206,7 @@ export function ReportsPage() {
           <h1 className="text-xl font-bold tracking-tight sm:text-2xl">Reports</h1>
           <p className="text-muted-foreground text-sm">Verified real-time hostel metrics, P&L summary, and checkout receipts</p>
         </div>
-        {activeTab === 'financials' ? (
+        {activeTab === 'statements' ? null : activeTab === 'financials' ? (
           <div className="flex flex-wrap items-center gap-3">
             <Input
               type="month"
@@ -230,7 +233,7 @@ export function ReportsPage() {
       </div>
 
       {/* Module Tabs */}
-      <div className="flex border-b space-x-6">
+      <div className="flex border-b space-x-6 overflow-x-auto whitespace-nowrap">
         <button
           onClick={() => setActiveTab('financials')}
           className={`pb-3 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${
@@ -258,9 +261,25 @@ export function ReportsPage() {
             </Badge>
           )}
         </button>
+        {/* The ledger statements are for the accounts department and the admin */}
+        {isAccounts && (
+          <button
+            onClick={() => setActiveTab('statements')}
+            className={`pb-3 text-sm font-medium border-b-2 transition-colors flex items-center gap-2 ${
+              activeTab === 'statements'
+                ? 'border-primary text-primary font-semibold'
+                : 'border-transparent text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            <Scale className="h-4 w-4" />
+            Financial Statements
+          </button>
+        )}
       </div>
 
-      {activeTab === 'financials' ? (
+      {activeTab === 'statements' ? (
+        <FinancialStatements />
+      ) : activeTab === 'financials' ? (
         <>
 
       {/* Monthly P&L Overview */}
