@@ -56,7 +56,7 @@ export function PaymentsPage() {
     payments, deletedPayments, residents, rentDueList, sales, cashAccounts, addPayment, deletePayment,
     rentChangesFor, checkoutRentRule,
   } = useDemoData()
-  const { profile, isAdmin } = useAuth()
+  const { profile, isAccounts } = useAuth()
   const { addToast } = useToast()
   const [tab, setTab] = useState('all')
   const [search, setSearch] = useState('')
@@ -348,7 +348,7 @@ export function PaymentsPage() {
                     >
                       <Printer className="h-4 w-4" />
                     </Button>
-                    {isAdmin && !pay.voided_at && !pay.checkout_receipt_no && (res?.status === 'active' || res?.status === 'notice') && (
+                    {isAccounts && !pay.voided_at && !pay.checkout_receipt_no && (res?.status === 'active' || res?.status === 'notice') && (
                       <Button
                         variant="ghost"
                         size="icon"
@@ -433,7 +433,7 @@ export function PaymentsPage() {
             <TabsTrigger value="upi">UPI</TabsTrigger>
             <TabsTrigger value="cash_rent">Rent cash</TabsTrigger>
             <TabsTrigger value="cash_store">Store sales</TabsTrigger>
-            {isAdmin && deletedPayments.length > 0 && (
+            {isAccounts && deletedPayments.length > 0 && (
               <TabsTrigger value="deleted">Deleted ({deletedPayments.length})</TabsTrigger>
             )}
           </TabsList>
@@ -455,7 +455,7 @@ export function PaymentsPage() {
         <TabsContent value="bank" className="mt-4">{renderPaymentTable(activePayments)}</TabsContent>
         <TabsContent value="upi" className="mt-4">{renderPaymentTable(activePayments)}</TabsContent>
         <TabsContent value="cash_rent" className="mt-4">{renderPaymentTable(activePayments)}</TabsContent>
-        {isAdmin && (
+        {isAccounts && (
           <TabsContent value="deleted" className="mt-4">
             <p className="mb-3 text-sm text-muted-foreground">
               Deleted receipts are kept here for the record. They do not count as rent paid, and any money they brought in was taken back out of the cash book.

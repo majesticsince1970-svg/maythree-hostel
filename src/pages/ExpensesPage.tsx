@@ -36,7 +36,7 @@ type ExpenseFormData = z.infer<typeof expenseSchema>
 
 export function ExpensesPage() {
   const { expenses, expenseCategories, vendors, cashAccounts, addExpense, cancelExpense } = useDemoData()
-  const { profile, isAdmin } = useAuth()
+  const { profile, isAccounts } = useAuth()
   const { addToast } = useToast()
   const [showForm, setShowForm] = useState(false)
   const [filterMonth, setFilterMonth] = useState(currentMonthIST())
@@ -203,7 +203,7 @@ export function ExpensesPage() {
                 <TableHead>Amount</TableHead>
                 <TableHead>Paid From</TableHead>
                 <TableHead>Status</TableHead>
-                {isAdmin && <TableHead className="text-right">Actions</TableHead>}
+                {isAccounts && <TableHead className="text-right">Actions</TableHead>}
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -228,7 +228,7 @@ export function ExpensesPage() {
                       <Badge variant="success">Recorded</Badge>
                     )}
                   </TableCell>
-                  {isAdmin && (
+                  {isAccounts && (
                     <TableCell className="text-right">
                       {exp.status !== 'rejected' && (
                         <Button
@@ -305,8 +305,8 @@ export function ExpensesPage() {
               <Label htmlFor="exp-paid-from">Paid from</Label>
               <select id="exp-paid-from" {...form.register('paid_from')} className="mt-1 flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
                 <option value="petty_cash">Petty Cash</option>
-                {isAdmin && <option value="bank">Hostel Bank Account</option>}
-                {isAdmin && <option value="upi">Hostel UPI Account</option>}
+                {isAccounts && <option value="bank">Hostel Bank Account</option>}
+                {isAccounts && <option value="upi">Hostel UPI Account</option>}
               </select>
               {paidFromAccount && (
                 <p className="mt-1 text-xs text-muted-foreground">

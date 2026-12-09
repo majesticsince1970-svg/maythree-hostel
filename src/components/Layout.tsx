@@ -15,13 +15,15 @@ import {
   LogOut, Menu, X,
   ClipboardList, QrCode, CreditCard, Receipt, Wallet,
   ShoppingCart, Package, TruckIcon, ClipboardCheck,
-  Tablet, UserCheck, UserMinus, AlertTriangle, KeyRound
+  Tablet, UserCheck, UserMinus, AlertTriangle, KeyRound, HandCoins, Percent
 } from 'lucide-react'
 
 interface SubItem {
   path: string
   label: string
   icon?: LucideIcon
+  /** When set, only these roles see the item */
+  roles?: StaffRole[]
 }
 
 interface NavModule {
@@ -89,12 +91,14 @@ const navModules: NavModule[] = [
     label: 'Accounts',
     shortLabel: 'Accounts',
     icon: Landmark,
-    roles: ['admin', 'staff'],
+    roles: ['admin', 'staff', 'accountant'],
     subPaths: ['/accounts', '/payments', '/expenses', '/cash'],
     subItems: [
       { path: '/accounts?tab=payments', label: 'Rent Collection', icon: CreditCard },
       { path: '/accounts?tab=expenses', label: 'Hostel Expenses', icon: Receipt },
       { path: '/accounts?tab=cash', label: 'Cash & Bank Book', icon: Wallet },
+      { path: '/accounts?tab=capital', label: 'Capital & Loans', icon: HandCoins, roles: ['admin', 'accountant'] },
+      { path: '/accounts?tab=gst', label: 'GST', icon: Percent, roles: ['admin', 'accountant'] },
     ]
   },
   {
@@ -118,7 +122,7 @@ const navModules: NavModule[] = [
     label: 'Reports',
     shortLabel: 'Reports',
     icon: BarChart3,
-    roles: ['admin'],
+    roles: ['admin', 'accountant'],
     subPaths: ['/reports'],
   },
   {
@@ -140,6 +144,7 @@ const ROLE_LABEL: Record<StaffRole, string> = {
   admin: 'Admin',
   staff: 'Staff',
   store_staff: 'Store Staff',
+  accountant: 'Accounts',
 }
 
 export function Layout() {
@@ -285,7 +290,7 @@ export function Layout() {
                 {/* Sub-items for the active module */}
                 {active && module.subItems && (
                   <div className="my-1 ml-5 space-y-0.5 border-l-2 border-primary/20 pl-3">
-                    {module.subItems.map((sub) => {
+                    {module.subItems.filter(sub => !sub.roles || (profile && sub.roles.includes(profile.role))).map((sub) => {
                       const SubIcon = sub.icon
                       const subActive = isSubItemActive(module, sub)
                       return (

@@ -27,6 +27,8 @@ interface AuthContextType {
   isAdmin: boolean
   isStaff: boolean
   isStoreStaff: boolean
+  /** The accounts department: the accountant, and the admin who can do everything */
+  isAccounts: boolean
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
@@ -187,6 +189,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     isAdmin: profile?.role === 'admin',
     isStaff: profile?.role === 'staff' || profile?.role === 'admin',
     isStoreStaff: profile?.role === 'store_staff' || profile?.role === 'admin',
+    isAccounts: profile?.role === 'accountant' || profile?.role === 'admin',
   }), [session, profile, loading, signIn, signOut, verifyPassword, changePassword])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

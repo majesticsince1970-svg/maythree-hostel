@@ -15,7 +15,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
-const ROLES = ['admin', 'staff', 'store_staff']
+const ROLES = ['admin', 'staff', 'store_staff', 'accountant']
 const MIN_PASSWORD_LENGTH = 8
 const EMAIL_PATTERN = /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/
 

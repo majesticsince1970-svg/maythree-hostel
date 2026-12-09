@@ -6,7 +6,7 @@ import type {
   CheckoutReceipt, StaffProfile, Document as ApplicantDocument, PaymentMode, SalePaymentMode,
   ResidentStatus, CashDirection, CashSource, ExpenseStatus, StaffRole, ApplicationStatus,
   RentBreakdownItem, DeductionItem, SettlementType, StoreAccountPayment, ResidentRentChange,
-  BedReservation, BedTransfer,
+  BedReservation, BedTransfer, CapitalParty, CapitalEntry, CapitalEntryKind, CapitalPartyType, GstSettings,
 } from '@/types/database'
 
 /**
@@ -60,15 +60,33 @@ interface SelectOptions {
   orderBy?: string
   ascending?: boolean
   limit?: number
+  /** A unique column that keeps pages in a fixed order. Defaults to "id"; name another for views. */
+  uniqueBy?: string
 }
 
+/** The API returns at most this many rows per request, so longer lists are read page by page. */
+const PAGE_SIZE = 1000
+
+/**
+ * Reads every row (or the first `limit` rows). Ledgers grow past one page within months, and a
+ * list cut short would make old rent look unpaid, so nothing here relies on a single request.
+ */
 async function selectRows<T>(table: string, options: SelectOptions = {}): Promise<T[]> {
-  let query = db.from(table).select(options.columns || '*')
-  if (options.orderBy) query = query.order(options.orderBy, { ascending: options.ascending ?? true })
-  if (options.limit) query = query.limit(options.limit)
-  const { data, error } = await query
-  if (error) raise(error)
-  return (data || []) as T[]
+  const unique = options.uniqueBy || 'id'
+  const wanted = options.limit ?? Number.MAX_SAFE_INTEGER
+  const rows: T[] = []
+  for (let from = 0; rows.length < wanted; from += PAGE_SIZE) {
+    let query = db.from(table).select(options.columns || '*')
+    if (options.orderBy) query = query.order(options.orderBy, { ascending: options.ascending ?? true })
+    if (unique !== options.orderBy) query = query.order(unique)
+    const to = Math.min(from + PAGE_SIZE, wanted) - 1
+    const { data, error } = await query.range(from, to)
+    if (error) raise(error)
+    const page = (data || []) as T[]
+    rows.push(...page)
+    if (page.length < to - from + 1) break
+  }
+  return rows
 }
 
 // ───────────────────────────── Row shapes as stored ─────────────────────────────
@@ -99,6 +117,12 @@ interface PaymentRow extends Omit<Payment, 'received_by' | 'resident'> {
 }
 
 export interface ExpenseRow {
+  gst_amount?: number
+  gst_rate?: number | null
+  is_igst?: boolean
+  itc_eligible?: boolean
+  supplier_gstin?: string | null
+  gst_updated_by_name?: string | null
   id: string
   expense_date: string
   category_id: string
@@ -146,6 +170,12 @@ export interface SaleRow {
 }
 
 export interface StockPurchaseRow {
+  gst_amount?: number
+  gst_rate?: number | null
+  is_igst?: boolean
+  itc_eligible?: boolean
+  supplier_gstin?: string | null
+  gst_updated_by_name?: string | null
   id: string
   purchase_date: string
   vendor_id: string | null
@@ -214,8 +244,8 @@ export async function fetchCore(): Promise<CoreData> {
     // File contents are large; only the list of what was uploaded is loaded up front
     selectRows<Pick<ApplicantDocument, 'id' | 'application_id' | 'kind' | 'verified'>>('documents', { columns: 'id,application_id,kind,verified' }),
     selectRows<ResidentRow>('residents', { orderBy: 'check_in_date', ascending: false }),
-    selectRows<StaffRow>('staff_profiles', { orderBy: 'name' }),
-    selectRows<{ key: string; value: unknown }>('app_settings'),
+    selectRows<StaffRow>('staff_profiles', { orderBy: 'name', uniqueBy: 'user_id' }),
+    selectRows<{ key: string; value: unknown }>('app_settings', { uniqueBy: 'key' }),
     rpc<ResidentDirectoryRow[]>('list_resident_directory'),
     selectRows<BedReservation>('bed_reservations', { orderBy: 'created_at', ascending: false, limit: 300 }),
     selectRows<BedTransfer>('bed_transfers', { orderBy: 'created_at', ascending: false, limit: 500 }),
@@ -238,26 +268,36 @@ export interface MoneyData {
   checkoutReceipts: CheckoutReceipt[]
   storeAccountPayments: StoreAccountPayment[]
   rentChanges: ResidentRentChange[]
+  capitalParties: CapitalParty[]
+  capitalEntries: CapitalEntry[]
 }
 
 export async function fetchMoney(): Promise<MoneyData> {
-  const [payments, expenseCategories, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts, storeAccountPayments, rentChanges] = await Promise.all([
+  const [
+    payments, expenseCategories, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts,
+    storeAccountPayments, rentChanges, capitalParties, capitalEntries,
+  ] = await Promise.all([
     selectRows<PaymentRow>('payments', { orderBy: 'created_at', ascending: false }),
     selectRows<ExpenseCategory>('expense_categories', { orderBy: 'name' }),
     selectRows<Vendor>('vendors', { orderBy: 'name' }),
     selectRows<ExpenseRow>('expenses', { orderBy: 'created_at', ascending: false, limit: 5000 }),
     selectRows<CashAccount>('cash_accounts', { orderBy: 'name' }),
-    selectRows<{ account_id: string; balance: number }>('v_cash_balances'),
+    selectRows<{ account_id: string; balance: number }>('v_cash_balances', { uniqueBy: 'account_id' }),
     selectRows<CashTransactionRow>('cash_transactions', { orderBy: 'created_at', ascending: false, limit: 5000 }),
     selectRows<VacatedResident>('vacated_residents', { orderBy: 'created_at', ascending: false }),
     selectRows<CheckoutReceipt>('checkout_receipts', { orderBy: 'created_at', ascending: false }),
     selectRows<StoreAccountPayment>('store_account_payments', { orderBy: 'created_at', ascending: false, limit: 5000 }),
     selectRows<ResidentRentChange>('resident_rent_changes', { orderBy: 'effective_month' }),
+    // Only the accounts department can read these; for everyone else the lists come back empty
+    selectRows<CapitalParty>('capital_parties', { orderBy: 'name' }),
+    selectRows<CapitalEntry>('capital_entries', { orderBy: 'created_at', ascending: false }),
   ])
   return {
     payments, expenseCategories, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts,
     storeAccountPayments: storeAccountPayments.map(p => ({ ...p, amount: Number(p.amount) })),
     rentChanges: rentChanges.map(c => ({ ...c, monthly_rent: Number(c.monthly_rent) })),
+    capitalParties,
+    capitalEntries: capitalEntries.map(e => ({ ...e, amount: Number(e.amount) })),
   }
 }
 
@@ -275,7 +315,7 @@ export interface StoreData {
 export async function fetchStore(): Promise<StoreData> {
   const [products, stockLevels, sales, saleItems, stockMovements, stockPurchases, stockPurchaseItems, stockCounts] = await Promise.all([
     selectRows<Product>('products', { orderBy: 'name' }),
-    selectRows<{ product_id: string; stock_on_hand: number }>('v_stock_levels'),
+    selectRows<{ product_id: string; stock_on_hand: number }>('v_stock_levels', { uniqueBy: 'product_id' }),
     selectRows<SaleRow>('sales', { orderBy: 'created_at', ascending: false, limit: 5000 }),
     selectRows<SaleItem>('sale_items', { limit: 20000 }),
     selectRows<StockMovement & { created_at: string }>('stock_movements', { orderBy: 'created_at', ascending: false, limit: 2000 }),
@@ -299,7 +339,7 @@ export async function fetchApplicationDocuments(applicationId: string): Promise<
 // ───────────────────────────── Public admission form (no sign-in) ─────────────────────────────
 
 export function fetchPublicRoomOptions(): Promise<PublicRoomOptionRow[]> {
-  return selectRows<PublicRoomOptionRow>('v_public_room_options', { orderBy: 'rent_per_head' })
+  return selectRows<PublicRoomOptionRow>('v_public_room_options', { orderBy: 'rent_per_head', uniqueBy: 'room_type_id' })
 }
 
 export interface ApplicationInput {
@@ -576,6 +616,49 @@ export async function deleteVacantBed(bedId: string): Promise<void> {
   const { data, error } = await db.from('beds').delete().eq('id', bedId).eq('status', 'available').select('id')
   if (error) raise(error)
   if (!data || data.length === 0) throw new Error('Only a vacant bed can be removed.')
+}
+
+// ───────────────────────────── Capital, loans and GST (accounts department) ─────────────────────────────
+
+export function saveCapitalParty(args: { id: string | null; name: string; partyType: CapitalPartyType; phone: string | null; note: string | null }): Promise<string> {
+  return rpc<string>('save_capital_party', { p_id: args.id, p_name: args.name, p_party_type: args.partyType, p_phone: args.phone, p_note: args.note })
+}
+
+export function recordCapitalEntry(args: {
+  partyId: string; kind: CapitalEntryKind; entryDate: string; amount: number; accountId: string
+  reference: string | null; note: string | null
+}): Promise<CapitalEntry> {
+  return rpc<CapitalEntry>('record_capital_entry', {
+    p_party_id: args.partyId, p_kind: args.kind, p_entry_date: args.entryDate, p_amount: args.amount,
+    p_account_id: args.accountId, p_reference: args.reference, p_note: args.note,
+  })
+}
+
+export function cancelCapitalEntry(entryId: string, reason: string): Promise<void> {
+  return rpc<void>('cancel_capital_entry', { p_entry_id: entryId, p_reason: reason })
+}
+
+export function saveGstSettings(settings: GstSettings): Promise<GstSettings> {
+  return rpc<GstSettings>('save_gst_settings', { p: settings })
+}
+
+export function setProductGst(productId: string, hsnCode: string | null, gstRate: number): Promise<void> {
+  return rpc<void>('set_product_gst', { p_product_id: productId, p_hsn_code: hsnCode, p_gst_rate: gstRate })
+}
+
+export function setVendorGstin(vendorId: string, gstin: string | null): Promise<void> {
+  return rpc<void>('set_vendor_gstin', { p_vendor_id: vendorId, p_gstin: gstin })
+}
+
+/** GST shown on a supplier's bill: an expense or a store stock purchase. */
+export function setBillGst(args: {
+  billType: 'expense' | 'purchase'; billId: string; gstAmount: number; gstRate: number | null
+  isIgst: boolean; itcEligible: boolean; supplierGstin: string | null
+}): Promise<void> {
+  return rpc<void>('set_bill_gst', {
+    p_bill_type: args.billType, p_bill_id: args.billId, p_gst_amount: args.gstAmount, p_gst_rate: args.gstRate,
+    p_is_igst: args.isIgst, p_itc_eligible: args.itcEligible, p_supplier_gstin: args.supplierGstin,
+  })
 }
 
 export async function saveSetting(key: string, value: unknown, userId: string | undefined): Promise<void> {

@@ -25,10 +25,15 @@ const ChangePasswordPage = lazy(() => import('@/pages/ChangePasswordPage').then(
 const HOSTEL_ROLES: StaffRole[] = ['admin', 'staff']
 const STORE_ROLES: StaffRole[] = ['admin', 'staff', 'store_staff']
 const ADMIN_ROLES: StaffRole[] = ['admin']
+/** The accounts department sees the accounts and the reports, and nothing else */
+const ACCOUNTS_ROLES: StaffRole[] = ['admin', 'staff', 'accountant']
+const REPORT_ROLES: StaffRole[] = ['admin', 'accountant']
 
 /** Where each role lands after login or when it opens a page it may not use. */
 function homeFor(role: StaffRole | undefined): string {
-  return role === 'store_staff' ? '/store' : '/dashboard'
+  if (role === 'store_staff') return '/store'
+  if (role === 'accountant') return '/accounts'
+  return '/dashboard'
 }
 
 function NoProfile() {
@@ -94,11 +99,11 @@ export default function App() {
             <Route path="/admissions" element={<Guard roles={HOSTEL_ROLES}><AdmissionsPage /></Guard>} />
             <Route path="/residents" element={<Guard roles={HOSTEL_ROLES}><ResidentsPage /></Guard>} />
             <Route path="/attendance" element={<Guard roles={HOSTEL_ROLES}><AttendancePage /></Guard>} />
-            <Route path="/accounts" element={<Guard roles={HOSTEL_ROLES}><AccountsPage /></Guard>} />
+            <Route path="/accounts" element={<Guard roles={ACCOUNTS_ROLES}><AccountsPage /></Guard>} />
 
             <Route path="/store" element={<Guard roles={STORE_ROLES}><StorePage /></Guard>} />
 
-            <Route path="/reports" element={<Guard roles={ADMIN_ROLES}><ReportsPage /></Guard>} />
+            <Route path="/reports" element={<Guard roles={REPORT_ROLES}><ReportsPage /></Guard>} />
             <Route path="/settings" element={<Guard roles={ADMIN_ROLES}><SettingsPage /></Guard>} />
 
             {/* Old direct links keep working, but open inside their module so the tabs stay visible */}

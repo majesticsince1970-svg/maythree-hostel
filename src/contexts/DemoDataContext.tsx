@@ -13,6 +13,7 @@ import type {
   DashboardStats, RentDueView, ApplicationStatus, BedStatus, StaffProfile, SalePaymentMode,
   VacatedResident, SettlementType, PaymentMode, RentBreakdownItem, DeductionItem, CheckoutReceipt,
   AttendanceMovement, Document as ApplicantDocument, StaffRole, StoreAccountPayment, BedReservation, BedTransfer,
+  CapitalParty, CapitalEntry, CapitalEntryKind, CapitalPartyType, GstSettings,
 } from '@/types/database'
 
 /**
@@ -52,6 +53,7 @@ const TABLE_GROUP: Record<string, DataGroup> = {
   residents: 'core', staff_profiles: 'core', app_settings: 'core', bed_reservations: 'core', bed_transfers: 'core',
   payments: 'money', expenses: 'money', vendors: 'money', cash_accounts: 'money', cash_transactions: 'money',
   vacated_residents: 'money', checkout_receipts: 'money', store_account_payments: 'money', resident_rent_changes: 'money',
+  capital_parties: 'money', capital_entries: 'money',
   products: 'store', sales: 'store', sale_items: 'store', stock_movements: 'store', stock_purchases: 'store',
   stock_purchase_items: 'store', stock_counts: 'store',
   attendance_movements: 'attendance',
@@ -64,6 +66,7 @@ const EMPTY_CORE: api.CoreData = {
 const EMPTY_MONEY: api.MoneyData = {
   payments: [], expenseCategories: [], vendors: [], expenses: [], cashAccounts: [], balances: [],
   cashTransactions: [], vacatedResidents: [], checkoutReceipts: [], storeAccountPayments: [], rentChanges: [],
+  capitalParties: [], capitalEntries: [],
 }
 const EMPTY_STORE: api.StoreData = {
   products: [], stockLevels: [], sales: [], saleItems: [], stockMovements: [], stockPurchases: [],
@@ -144,6 +147,23 @@ interface DemoDataContextType {
   changeResidentRent: (residentId: string, newRent: number, effectiveMonth: string) => Promise<void>
   /** Admin only: correct a joining date; her rent periods and due day follow it */
   changeJoinDate: (residentId: string, joinDate: string, reason?: string | null) => Promise<void>
+  // Capital, loans and GST (accounts department)
+  capitalParties: CapitalParty[]
+  capitalEntries: CapitalEntry[]
+  saveCapitalParty: (args: { id?: string | null; name: string; partyType: CapitalPartyType; phone?: string | null; note?: string | null }) => Promise<void>
+  recordCapitalEntry: (args: {
+    partyId: string; kind: CapitalEntryKind; entryDate: string; amount: number; accountId: string
+    reference?: string | null; note?: string | null
+  }) => Promise<CapitalEntry>
+  cancelCapitalEntry: (entryId: string, reason: string) => Promise<void>
+  gstSettings: GstSettings
+  saveGstSettings: (settings: GstSettings) => Promise<void>
+  setProductGst: (productId: string, hsnCode: string | null, gstRate: number) => Promise<void>
+  setVendorGstin: (vendorId: string, gstin: string | null) => Promise<void>
+  setBillGst: (args: {
+    billType: 'expense' | 'purchase'; billId: string; gstAmount: number; gstRate: number | null
+    isIgst: boolean; itcEligible: boolean; supplierGstin: string | null
+  }) => Promise<void>
   /** Beds held for people who will join later (active only) */
   bedReservations: BedReservation[]
   reservationForBed: (bedId: string) => BedReservation | undefined
@@ -286,6 +306,16 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   const checkoutRentRule: 'per_day' | 'full_month' = settings.get('checkout_rent_rule') === 'full_month' ? 'full_month' : 'per_day'
   const acRentPerHead = Number(settings.get('ac_rent_per_head')) || 13000
   const requireAdvanceOnAdmission = settings.get('require_advance_on_admission') === true
+  const gstSettings = useMemo<GstSettings>(() => {
+    const raw = (settings.get('gst_settings') || {}) as Partial<GstSettings>
+    return {
+      registered: raw.registered === true,
+      gstin: raw.gstin || null,
+      legal_name: raw.legal_name || null,
+      rent_gst_rate: Number(raw.rent_gst_rate) || 0,
+      rent_sac: raw.rent_sac || '9963',
+    }
+  }, [settings])
   const usualRentForBed = useCallback((bedId: string) => {
     const bed = core.beds.find(b => b.id === bedId)
     const room = core.rooms.find(r => r.id === bed?.room_id)
@@ -473,6 +503,12 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
       vendor_id: p.vendor_id,
       invoice_no: p.invoice_no,
       paid_from: p.paid_from,
+      gst_amount: Number(p.gst_amount) || 0,
+      gst_rate: p.gst_rate ?? null,
+      is_igst: p.is_igst === true,
+      itc_eligible: p.itc_eligible === true,
+      supplier_gstin: p.supplier_gstin || null,
+      gst_updated_by_name: p.gst_updated_by_name || null,
       vendor: p.vendor_id ? vendorById.get(p.vendor_id) : undefined,
       items: store.stockPurchaseItems
         .filter(i => i.purchase_id === p.id)
@@ -747,6 +783,48 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     await refresh('core', 'money')
   }, [refresh])
 
+  const saveCapitalParty = useCallback(async (args: { id?: string | null; name: string; partyType: CapitalPartyType; phone?: string | null; note?: string | null }) => {
+    await api.saveCapitalParty({ id: args.id || null, name: args.name, partyType: args.partyType, phone: args.phone || null, note: args.note || null })
+    await refresh('money')
+  }, [refresh])
+
+  const recordCapitalEntry = useCallback(async (args: {
+    partyId: string; kind: CapitalEntryKind; entryDate: string; amount: number; accountId: string
+    reference?: string | null; note?: string | null
+  }) => {
+    const entry = await api.recordCapitalEntry({ ...args, reference: args.reference || null, note: args.note || null })
+    await refresh('money')
+    return { ...entry, amount: Number(entry.amount) }
+  }, [refresh])
+
+  const cancelCapitalEntry = useCallback(async (entryId: string, reason: string) => {
+    await api.cancelCapitalEntry(entryId, reason)
+    await refresh('money')
+  }, [refresh])
+
+  const saveGstSettings = useCallback(async (next: GstSettings) => {
+    await api.saveGstSettings(next)
+    await refresh('core')
+  }, [refresh])
+
+  const setProductGst = useCallback(async (productId: string, hsnCode: string | null, gstRate: number) => {
+    await api.setProductGst(productId, hsnCode, gstRate)
+    await refresh('store')
+  }, [refresh])
+
+  const setVendorGstin = useCallback(async (vendorId: string, gstin: string | null) => {
+    await api.setVendorGstin(vendorId, gstin)
+    await refresh('money')
+  }, [refresh])
+
+  const setBillGst = useCallback(async (args: {
+    billType: 'expense' | 'purchase'; billId: string; gstAmount: number; gstRate: number | null
+    isIgst: boolean; itcEligible: boolean; supplierGstin: string | null
+  }) => {
+    await api.setBillGst(args)
+    await refresh(args.billType === 'expense' ? 'money' : 'store')
+  }, [refresh])
+
   const reserveBed = useCallback(async (args: {
     bedId: string; applicationId?: string | null; guestName?: string | null; guestPhone?: string | null
     expectedJoinDate: string; note?: string | null
@@ -917,6 +995,8 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     refreshApplications, loadApplicationDocuments, updateApplicationStatus, updateApplicationDetails,
     allocateBed, vacateResident, resetResidentPin, markAdvanceReceived, changeResidentRent, changeJoinDate, setResidentNotice, updateBedStatus,
     bedReservations, reservationForBed, reserveBed, cancelBedReservation, transfersFor, bedTransfers: core.bedTransfers, transferResident, usualRentForBed,
+    capitalParties: money.capitalParties, capitalEntries: money.capitalEntries, saveCapitalParty, recordCapitalEntry, cancelCapitalEntry,
+    gstSettings, saveGstSettings, setProductGst, setVendorGstin, setBillGst,
     addPayment, addExpense, deletePayment, cancelExpense, settleStoreAccount, topUpCash, recordCashCount,
     addProduct, updateProduct, addVendor, recordSale, recordPurchase, recordStockAdjustment, recordDamageExpiry, cancelSale,
     updateRoomType, updateRoomConfig, addBedToRoom, removeBedFromRoom, toggleRoomAC,

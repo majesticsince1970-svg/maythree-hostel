@@ -1,6 +1,6 @@
 # Security and data: how the system works
 
-Last updated: 28 November 2026.
+Last updated: 9 December 2026.
 
 ## Sign-in
 
@@ -9,7 +9,7 @@ Last updated: 28 November 2026.
 - A staff member may type just the first part of a hostel address: `warden` means
   `warden@maythree.com`. The address does not need to be a real mailbox.
 - What a person can see and do is decided by their row in `staff_profiles`
-  (`admin`, `staff` or `store_staff`) and enforced by row level security in the database, not by
+  (`admin`, `staff`, `accountant` or `store_staff`) and enforced by row level security in the database, not by
   the screens.
 - A password that someone else chose (a new account, or a reset by an admin) must be replaced by
   its owner at the next sign-in (`staff_profiles.must_change_password`).
@@ -52,15 +52,33 @@ Last updated: 28 November 2026.
 - Deleting a rent receipt (migration 028) is admin only and goes through `delete_rent_payment()`;
   staff never see the action and the function refuses them. The row is kept, marked as deleted,
   with a reversing cash book entry. Rows are not erased through the API on purpose: that would
-  leave the cash book and the rent records disagreeing. The only roles are admin, staff and
-  store staff; there is no separate super-admin.
-- A rent receipt, an expense or a store sale can be cancelled by an admin (migration 025). Nothing
+  leave the cash book and the rent records disagreeing. The roles are admin, staff, accounts
+  and store staff; there is no separate super-admin.
+- The accounts role (`accountant`, migrations 030 and 031) owns the books: rent receipts, expenses
+  from any account, cash and bank top-ups, transfers and counts, cancelling receipts, expenses and
+  store sales, capital and loan entries, GST details and the reports. It can read residents, beds
+  and store records to do that, but cannot admit, reserve, move or check out a resident, change a
+  joining date, or read ID documents, attendance or the audit log. Hostel staff keep what they
+  could do before; capital, loans and GST are visible to admin and accounts only.
+- Capital put in or taken out by owners and loans received or repaid (`capital_entries`) are
+  written only by `record_capital_entry()` and `cancel_capital_entry()`, which post the matching
+  cash book line in the same transaction.
+- GST is off until the hostel's GSTIN is saved under Accounts → GST → GST setup. From then on a
+  database trigger stamps each new rent receipt and store bill line with the GST inside the amount
+  collected, at the rate in force that day; earlier receipts are never changed. The GST on a
+  supplier's bill is typed in by accounts (`set_bill_gst()`) and does not change the amount paid.
+- A rent receipt, an expense or a store sale can be cancelled by an admin or accounts (migration 025). Nothing
   is deleted: the entry is marked cancelled with a reason and a matching cash book entry reverses
   the money. Receipts created by a checkout, and entries of residents who have already checked
   out, cannot be cancelled this way.
 - Rent for every month is worked out in one place (`src/lib/rentLedger.ts`): the dues list, the
   payment form and the checkout settlement use it, and `record_rent_payment` refuses more than
-  one month's rent for the same month.
+  one month's rent for the same month. Rent runs from the joining day each month (migration 029);
+  only an admin can change a joining date (`change_join_date()`), and the change is written to the
+  audit log.
+- Holding a bed for someone joining later (`reserve_bed()`), releasing it and moving a resident to
+  another bed (`transfer_resident()`) are database functions too; the bed's state is always worked
+  out from who holds it.
 
 ## Migrations
 

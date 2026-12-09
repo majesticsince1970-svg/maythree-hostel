@@ -777,6 +777,7 @@ export function SettingsPage() {
             <Label htmlFor="staff-new-role">Role</Label>
             <select id="staff-new-role" value={newStaffRole} onChange={(e) => setNewStaffRole(e.target.value as StaffRole)} className="mt-1 flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
               <option value="staff">Hostel staff — admissions, rooms, attendance, rent</option>
+              <option value="accountant">Accounts — rent, expenses, cash &amp; bank book, capital, GST and reports</option>
               <option value="store_staff">Store staff — store billing and stock only</option>
               <option value="admin">Admin — everything, including reports and settings</option>
             </select>
@@ -807,6 +808,7 @@ export function SettingsPage() {
             <Label htmlFor="staff-edit-role">Role</Label>
             <select id="staff-edit-role" value={editStaffRole} onChange={(e) => { setEditStaffRole(e.target.value as StaffRole); setStaffFormError('') }} className="mt-1 flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
               <option value="staff">Hostel staff</option>
+              <option value="accountant">Accounts</option>
               <option value="store_staff">Store staff</option>
               <option value="admin">Admin</option>
             </select>

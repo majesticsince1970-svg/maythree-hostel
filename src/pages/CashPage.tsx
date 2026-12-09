@@ -29,7 +29,7 @@ const accountIcons: Record<string, typeof Wallet> = {
 
 export function CashPage() {
   const { cashAccounts, cashTransactions, topUpCash, recordCashCount, advancesHeld } = useDemoData()
-  const { isAdmin } = useAuth()
+  const { isAccounts } = useAuth()
   const { addToast } = useToast()
   const [selectedAccountFilter, setSelectedAccountFilter] = useState<string>('all')
   const [showTopUp, setShowTopUp] = useState(false)
@@ -171,12 +171,12 @@ export function CashPage() {
           <Button variant="outline" size="sm" onClick={handleExport}>
             <Download className="h-4 w-4 mr-1.5" /> Export Excel
           </Button>
-          {isAdmin && (
+          {isAccounts && (
             <Button variant="outline" size="sm" onClick={() => { setTopUpSourceAccount(''); setTopUpAccount(''); setTopUpAmount(''); setTopUpNote(''); setShowTopUp(true) }}>
               <ArrowUpCircle className="h-4 w-4 mr-1.5" /> Top-up
             </Button>
           )}
-          {isAdmin && (
+          {isAccounts && (
             <Button size="sm" onClick={() => setShowCount(true)}>
               <ClipboardCheck className="h-4 w-4 mr-1.5" /> Physical Count
             </Button>
@@ -320,11 +320,16 @@ export function CashPage() {
               onChange={(e) => setTopUpSourceAccount(e.target.value)}
               className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm mt-1"
             >
-              <option value="">New money coming in (opening balance, owner top-up)</option>
+              <option value="">New money coming in (opening balance)</option>
               {cashAccounts.map(ca => (
                 <option key={ca.id} value={ca.id}>{ca.name} (Available: {formatCurrency(ca.balance || 0)})</option>
               ))}
             </select>
+            {!topUpSourceAccount && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Use this only for an opening balance. Money put in by an owner, or a loan, is recorded under Capital &amp; Loans so it shows against the right name.
+              </p>
+            )}
           </div>
           <div>
             <Label>Destination Account (Funds Going To) *</Label>

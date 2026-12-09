@@ -3,12 +3,12 @@ export type BedStatus = 'available' | 'reserved' | 'occupied' | 'maintenance'
 export type ResidentStatus = 'active' | 'notice' | 'checked_out' | 'vacated'
 export type PaymentMode = 'cash' | 'UPI' | 'bank'
 export type DocumentKind = 'photo' | 'id_proof' | 'certificate' | 'other'
-export type StaffRole = 'admin' | 'staff' | 'store_staff'
+export type StaffRole = 'admin' | 'staff' | 'store_staff' | 'accountant'
 export type ExpenseStatus = 'recorded' | 'approved' | 'rejected'
 export type CashDirection = 'in' | 'out'
 export type CashSource =
   | 'opening' | 'top_up' | 'expense' | 'rent_payment' | 'store_sale' | 'transfer' | 'bank_deposit' | 'adjustment'
-  | 'advance' | 'checkout' | 'stock_purchase' | 'store_account' | 'reversal'
+  | 'advance' | 'checkout' | 'stock_purchase' | 'store_account' | 'reversal' | 'capital' | 'loan'
 export type CashAccountKind = 'petty_cash' | 'store_counter' | 'rent_collection' | 'bank' | 'upi'
 export type StockMovementType = 'purchase' | 'sale' | 'return' | 'damage' | 'expiry' | 'adjustment'
 export type SalePaymentMode = 'cash' | 'UPI' | 'on_account'
@@ -199,6 +199,10 @@ export interface Payment {
   voided_at?: string | null
   voided_by_name?: string | null
   void_reason?: string | null
+  /** GST inside the amount collected, at the rate in force when the receipt was written */
+  gst_rate?: number
+  gst_amount?: number
+  sac_code?: string | null
   resident?: Resident
 }
 
@@ -298,6 +302,7 @@ export interface Vendor {
   name: string
   phone: string | null
   default_category_id: string | null
+  gstin?: string | null
 }
 
 export interface Expense {
@@ -317,6 +322,13 @@ export interface Expense {
   cancelled_at?: string | null
   cancelled_by_name?: string | null
   cancel_reason?: string | null
+  /** GST shown on the supplier's bill; the amount above is the total paid, GST included */
+  gst_amount?: number
+  gst_rate?: number | null
+  is_igst?: boolean
+  itc_eligible?: boolean
+  supplier_gstin?: string | null
+  gst_updated_by_name?: string | null
   category?: ExpenseCategory
   vendor?: Vendor
 }
@@ -365,6 +377,8 @@ export interface Product {
   selling_price: number
   reorder_level: number
   is_active: boolean
+  hsn_code?: string | null
+  gst_rate?: number
   stock_on_hand?: number
 }
 
@@ -374,6 +388,12 @@ export interface StockPurchase {
   vendor_id: string | null
   invoice_no: string | null
   paid_from: string | null
+  gst_amount?: number
+  gst_rate?: number | null
+  is_igst?: boolean
+  itc_eligible?: boolean
+  supplier_gstin?: string | null
+  gst_updated_by_name?: string | null
   items?: StockPurchaseItem[]
   vendor?: Vendor
 }
@@ -408,6 +428,9 @@ export interface SaleItem {
   qty: number
   unit_price: number
   unit_cost: number
+  hsn_code?: string | null
+  gst_rate?: number
+  gst_amount?: number
   product?: Product
 }
 
@@ -481,6 +504,45 @@ export interface StoreAccountPayment {
   account_id: string | null
   recorded_by_name: string | null
   checkout_receipt_no: string | null
+}
+
+/** The hostel's GST registration; while `registered` is false every receipt carries no GST */
+export interface GstSettings {
+  registered: boolean
+  gstin: string | null
+  legal_name: string | null
+  rent_gst_rate: number
+  rent_sac: string
+}
+
+export type CapitalPartyType = 'owner' | 'lender'
+export type CapitalEntryKind = 'contribution' | 'withdrawal' | 'loan_received' | 'loan_repaid'
+
+/** An owner / partner who puts capital in, or a lender the hostel borrows from */
+export interface CapitalParty {
+  id: string
+  name: string
+  party_type: CapitalPartyType
+  phone: string | null
+  note: string | null
+  is_active: boolean
+}
+
+export interface CapitalEntry {
+  id: string
+  entry_no: string
+  party_id: string
+  kind: CapitalEntryKind
+  entry_date: string
+  amount: number
+  account_id: string
+  reference: string | null
+  note: string | null
+  recorded_by_name: string | null
+  created_at: string
+  cancelled_at: string | null
+  cancelled_by_name: string | null
+  cancel_reason: string | null
 }
 
 /** A vacant bed held for someone who will join on a later date */
