@@ -49,7 +49,7 @@ export function VacateResidentManager() {
     accountByKind,
     vacateResident
   } = useDemoData()
-  const { profile } = useAuth()
+  const { profile, isAdmin } = useAuth()
   const { addToast } = useToast()
 
   // Active / notice residents eligible to vacate
@@ -143,7 +143,13 @@ export function VacateResidentManager() {
         ? `Checkout cannot be before the admission date (${formatDate(selectedResident.check_in_date)}).`
         : vacateDate > today
           ? 'Checkout date cannot be in the future.'
-          : ''
+          : vacateDate < today && !isAdmin
+            ? 'Only an admin can enter a checkout date before today.'
+            : ''
+  // A past checkout date changes which rent periods she is charged for, so make it obvious
+  const backdatedDays = selectedResident && !dateError && vacateDate < today
+    ? Math.round((Date.parse(today) - Date.parse(vacateDate)) / 86_400_000)
+    : 0
 
   // ── Rent ledger: one row per month from admission to checkout ──
   // Worked out by the same function as the dues list, so the two always agree: months stayed in
@@ -388,13 +394,18 @@ export function VacateResidentManager() {
                 id="vacate-date"
                 type="date"
                 value={vacateDate}
-                min={selectedResident?.check_in_date}
+                min={isAdmin ? selectedResident?.check_in_date : today}
                 max={today}
                 onChange={e => setVacateDate(e.target.value)}
                 aria-invalid={!!dateError}
                 className="h-11 text-sm"
               />
               {dateError && <p className="text-xs text-destructive" role="alert">{dateError}</p>}
+              {backdatedDays > 0 && (
+                <p className="text-xs font-medium text-amber-700" role="status">
+                  Backdated by {backdatedDays} day{backdatedDays === 1 ? '' : 's'} — check the rent periods below before you confirm.
+                </p>
+              )}
             </div>
 
             <div className="space-y-1.5">
