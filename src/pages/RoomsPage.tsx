@@ -8,6 +8,7 @@ import { Dialog, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { cn, formatCurrency, formatDate, todayIST } from '@/lib/utils'
 import type { Bed, BedReservation } from '@/types/database'
 import { ReserveBedDialog, TransferBedDialog } from '@/components/BedDialogs'
+import { ChangeJoinDateDialog } from '@/components/ResidentAccountDialogs'
 import { CancelEntryDialog } from '@/components/CancelEntryDialog'
 import { useAuth } from '@/contexts/AuthContext'
 import { useAction } from '@/lib/useAction'
@@ -34,6 +35,7 @@ export function RoomsPage() {
   const { run } = useAction()
   const { addToast } = useToast()
   const canManageBeds = profile?.role === 'admin' || profile?.role === 'staff'
+  const isAdmin = profile?.role === 'admin'
   const [, setSearchParams] = useSearchParams()
   const [selectedBedSnapshot, setSelectedBed] = useState<Bed | null>(null)
   // Read the live bed so its status changes as soon as it is reserved, released or filled
@@ -42,6 +44,7 @@ export function RoomsPage() {
   const [reserveOpen, setReserveOpen] = useState(false)
   const [cancelTarget, setCancelTarget] = useState<BedReservation | null>(null)
   const [transferOpen, setTransferOpen] = useState(false)
+  const [joinDateOpen, setJoinDateOpen] = useState(false)
   const today = todayIST()
   const bedName = (bedId: string) => {
     const bed = beds.find(b => b.id === bedId)
@@ -351,9 +354,14 @@ export function RoomsPage() {
                     </div>
                     <div>
                       <p className="text-muted-foreground">Check-in Date</p>
-                      <p className="font-medium flex items-center gap-1">
+                      <p className="font-medium flex flex-wrap items-center gap-1">
                         <CalendarCheck className="h-3 w-3" />
                         {formatDate(bedResident.check_in_date)}
+                        {isAdmin && (bedResident.status === 'active' || bedResident.status === 'notice') && (
+                          <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-xs text-primary" onClick={() => setJoinDateOpen(true)}>
+                            Change
+                          </Button>
+                        )}
                       </p>
                     </div>
                     <div>
@@ -448,6 +456,9 @@ export function RoomsPage() {
       </Dialog>
 
       <ReserveBedDialog open={reserveOpen} onClose={() => setReserveOpen(false)} bedId={reserveBedId} />
+      {bedResident && isAdmin && (
+        <ChangeJoinDateDialog open={joinDateOpen} onClose={() => setJoinDateOpen(false)} resident={bedResident} />
+      )}
       {bedResident && (
         <TransferBedDialog
           open={transferOpen}
