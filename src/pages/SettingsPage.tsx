@@ -52,6 +52,7 @@ export function SettingsPage() {
     updateRoomConfig, addBedToRoom, removeBedFromRoom, toggleRoomAC,
     checkoutRentRule, setCheckoutRentRule,
     requireAdvanceOnAdmission, setRequireAdvanceOnAdmission,
+    usualRentForBed,
   } = useDemoData()
   const { addToast } = useToast()
   const { profile } = useAuth()
@@ -386,11 +387,7 @@ export function SettingsPage() {
                 </Table>
               </div>
               <div className="mt-4 p-4 bg-muted/50 rounded-lg">
-                <p className="text-sm"><strong>Total:</strong> {rooms.length} rooms · {beds.length} beds · Full occupancy: {formatCurrency(beds.reduce((s, bed) => {
-                  const room = rooms.find(r => r.id === bed.room_id)
-                  const rt = roomTypes.find(t => t.id === room?.room_type_id)
-                  return s + (rt?.rent_per_head || 0)
-                }, 0))}/month</p>
+                <p className="text-sm"><strong>Total:</strong> {rooms.length} rooms · {beds.length} beds · Full occupancy: {formatCurrency(beds.reduce((s, bed) => s + usualRentForBed(bed.id), 0))}/month</p>
               </div>
             </CardContent>
           </Card>

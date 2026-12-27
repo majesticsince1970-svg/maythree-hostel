@@ -23,7 +23,7 @@ import {
   Plus, Phone, MessageCircle, Printer, Search, IndianRupee,
   Download, Banknote, CreditCard, Landmark, ShoppingBag, Trash2
 } from 'lucide-react'
-import type { Payment, RentBreakdownItem } from '@/types/database'
+import type { Payment, RentBreakdownItem, Resident } from '@/types/database'
 import { buildRentLedger, periodLabel, shortDate } from '@/lib/rentLedger'
 import { CancelEntryDialog } from '@/components/CancelEntryDialog'
 import { StoreAccountPaymentDialog } from '@/components/StoreAccountPaymentDialog'
@@ -54,8 +54,25 @@ type PaymentFormData = z.infer<typeof paymentSchema>
 export function PaymentsPage() {
   const {
     payments, deletedPayments, residents, rentDueList, sales, cashAccounts, addPayment, deletePayment,
-    rentChangesFor, checkoutRentRule,
+    rentChangesFor, checkoutRentRule, transfersFor, beds, rooms,
   } = useDemoData()
+
+  // The room and bed a resident was in on a given day. Receipts must show the bed she
+  // paid for, not the bed she has moved to since.
+  const bedById = useMemo(() => new Map(beds.map(b => [b.id, b])), [beds])
+  const roomById = useMemo(() => new Map(rooms.map(r => [r.id, r])), [rooms])
+  const roomBedOn = (res: Resident | undefined, onDate: string | null | undefined): { room: string; bed: string } => {
+    const current = { room: res?.bed?.room?.room_no || '—', bed: res?.bed?.bed_label || '—' }
+    if (!res || !onDate) return current
+    const day = onDate.slice(0, 10)
+    const laterMove = [...transfersFor(res.id)]
+      .sort((a, b) => a.transferred_on.localeCompare(b.transferred_on))
+      .find(t => t.transferred_on.slice(0, 10) > day)
+    if (!laterMove) return current
+    const bed = bedById.get(laterMove.from_bed_id)
+    const room = bed ? (bed.room?.room_no || roomById.get(bed.room_id)?.room_no) : undefined
+    return room && bed ? { room, bed: bed.bed_label } : current
+  }
   const { profile, isAccounts } = useAuth()
   const { addToast } = useToast()
   const [tab, setTab] = useState('all')
@@ -319,6 +336,7 @@ export function PaymentsPage() {
           <TableBody>
             {list.map((pay) => {
               const res = residents.find(r => r.id === pay.resident_id)
+              const paidIn = roomBedOn(res, pay.paid_on)
               return (
                 <TableRow key={pay.id} className={pay.voided_at ? 'opacity-60' : undefined}>
                   <TableCell className="font-mono font-bold text-xs">
@@ -326,7 +344,7 @@ export function PaymentsPage() {
                     {pay.voided_at && <Badge variant="destructive" className="ml-2">Deleted</Badge>}
                   </TableCell>
                   <TableCell className="font-semibold text-foreground">{res?.application?.full_name || '—'}</TableCell>
-                  <TableCell className="text-xs">Room {res?.bed?.room?.room_no || '—'} ({res?.bed?.bed_label || '—'})</TableCell>
+                  <TableCell className="text-xs">Room {paidIn.room} ({paidIn.bed})</TableCell>
                   <TableCell className="whitespace-nowrap text-xs">{periodLabel(res?.check_in_date, pay.period_month)}</TableCell>
                   <TableCell className={cn('font-bold text-foreground', pay.voided_at && 'line-through')}>{formatCurrency(pay.amount)}</TableCell>
                   <TableCell>
@@ -803,7 +821,7 @@ export function PaymentsPage() {
                   guestDetails={{
                     name: res?.application?.full_name || 'Resident',
                     phone: res?.application?.phone || '—',
-                    roomBed: `Room ${res?.bed?.room?.room_no || '—'} · Bed ${res?.bed?.bed_label || 'A'}`,
+                    roomBed: `Room ${roomBedOn(res, receiptPayment.paid_on).room} · Bed ${roomBedOn(res, receiptPayment.paid_on).bed}`,
                     admissionDate: res?.check_in_date ? formatDate(res.check_in_date) : undefined,
                     duration: `Rent for ${periodLabel(res?.check_in_date, receiptPayment.period_month)}`,
                   }}
@@ -830,7 +848,7 @@ export function PaymentsPage() {
                         <td className="p-2.5 font-medium">
                           Hostel Accommodation & Facilities Rent
                           <span className="block text-[10px] text-neutral-500 font-normal">
-                            Room {res?.bed?.room?.room_no} (Bed {res?.bed?.bed_label})
+                            Room {roomBedOn(res, receiptPayment.paid_on).room} (Bed {roomBedOn(res, receiptPayment.paid_on).bed})
                           </span>
                         </td>
                         <td className="p-2.5 text-neutral-700">{periodLabel(res?.check_in_date, receiptPayment.period_month)}</td>

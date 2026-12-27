@@ -145,12 +145,17 @@ export function ApplicationsPage() {
     return new Set(residents.filter(r => r.status === 'active' || r.status === 'notice').map(r => r.application_id))
   }, [residents])
 
+  // Applications whose resident has already checked out: never offer a bed again
+  const checkedOutAppIds = useMemo(() => {
+    return new Set(residents.filter(r => r.status === 'checked_out' || r.status === 'vacated').map(r => r.application_id))
+  }, [residents])
+
   // Filtered applications
   const filtered = useMemo(() => {
     return applications
       .filter(a => {
         if (tab === 'pending') return isPendingStatus(a.status)
-        if (tab === 'ready') return a.status === 'approved' && !a.review_note?.includes('bed allocated') && !activeResidentAppIds.has(a.id)
+        if (tab === 'ready') return a.status === 'approved' && !a.review_note?.includes('bed allocated') && !activeResidentAppIds.has(a.id) && !checkedOutAppIds.has(a.id)
         if (tab === 'rejected') return a.status === 'rejected'
         return true
       })
@@ -163,7 +168,7 @@ export function ApplicationsPage() {
           a.occupation.toLowerCase().includes(q)
       })
       .sort((a, b) => new Date(b.submitted_at).getTime() - new Date(a.submitted_at).getTime())
-  }, [applications, tab, search, activeResidentAppIds])
+  }, [applications, tab, search, activeResidentAppIds, checkedOutAppIds])
 
   // A bed held for an applicant who will join later
   const reservationByApp = useMemo(() => {
@@ -490,7 +495,8 @@ export function ApplicationsPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filtered.map((app) => {
             const isAllocated = activeResidentAppIds.has(app.id)
-            const isApproved = app.status === 'approved' && !isAllocated
+            const isCheckedOut = !isAllocated && checkedOutAppIds.has(app.id)
+            const isApproved = app.status === 'approved' && !isAllocated && !isCheckedOut
             const isPending = isPendingStatus(app.status)
             const isRejected = app.status === 'rejected'
 
@@ -626,6 +632,12 @@ export function ApplicationsPage() {
                     {isAllocated && (
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
                         <CheckCircle className="h-3.5 w-3.5" /> Admitted — see Residents
+                      </span>
+                    )}
+
+                    {isCheckedOut && (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                        <CheckCircle className="h-3.5 w-3.5" /> Checked out — see Vacated Residents
                       </span>
                     )}
 
