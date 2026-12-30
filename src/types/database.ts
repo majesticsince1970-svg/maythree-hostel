@@ -291,6 +291,15 @@ export interface ResidentRentHistory {
   approved_by: string | null
 }
 
+/** An expense account in the Chart of Accounts, as the expense form needs it. */
+export interface ExpenseHead {
+  id: string
+  code: string
+  name: string
+  subgroup: string
+  is_active: boolean
+}
+
 export interface ExpenseCategory {
   id: string
   name: string
@@ -308,7 +317,10 @@ export interface Vendor {
 export interface Expense {
   id: string
   expense_date: string
-  category_id: string
+  /** The expense head: an expense account in the Chart of Accounts */
+  ledger_account_id: string
+  /** The older category list; empty for heads added in the Chart of Accounts */
+  category_id: string | null
   vendor_id: string | null
   description: string
   amount: number
@@ -329,7 +341,7 @@ export interface Expense {
   itc_eligible?: boolean
   supplier_gstin?: string | null
   gst_updated_by_name?: string | null
-  category?: ExpenseCategory
+  head?: ExpenseHead
   vendor?: Vendor
 }
 

@@ -18,12 +18,12 @@ import { useToast } from '@/components/ui/toast'
 import { formatCurrency, formatDate, todayIST, currentMonthIST } from '@/lib/utils'
 import { Plus, XCircle, Download, Search } from 'lucide-react'
 import { CancelEntryDialog } from '@/components/CancelEntryDialog'
-import type { Expense } from '@/types/database'
+import type { Expense, ExpenseHead } from '@/types/database'
 import { exportToCsv } from '@/lib/csv'
 
 const expenseSchema = z.object({
   expense_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose the date'),
-  category_id: z.string().min(1, 'Choose a category'),
+  ledger_account_id: z.string().min(1, 'Choose an expense head'),
   vendor_id: z.string().optional(),
   description: z.string().trim().min(2, 'Say what the money was spent on'),
   amount: z.number({ invalid_type_error: 'Enter the amount' }).positive('Amount must be more than ₹0'),
@@ -35,7 +35,7 @@ type ExpenseFormData = z.infer<typeof expenseSchema>
 
 
 export function ExpensesPage() {
-  const { expenses, expenseCategories, vendors, cashAccounts, addExpense, cancelExpense } = useDemoData()
+  const { expenses, expenseHeads, reloadExpenseHeads, vendors, cashAccounts, addExpense, cancelExpense } = useDemoData()
   const { profile, isAccounts } = useAuth()
   const { addToast } = useToast()
   const [showForm, setShowForm] = useState(false)
@@ -48,7 +48,7 @@ export function ExpensesPage() {
     resolver: zodResolver(expenseSchema),
     defaultValues: {
       expense_date: todayIST(),
-      category_id: '',
+      ledger_account_id: '',
       description: '',
       amount: 0,
       paid_from: 'petty_cash',
@@ -59,7 +59,7 @@ export function ExpensesPage() {
   const filtered = useMemo(() => {
     return expenses
       .filter(e => !filterMonth || e.expense_date.startsWith(filterMonth))
-      .filter(e => filterCategory === 'all' || e.category_id === filterCategory)
+      .filter(e => filterCategory === 'all' || e.ledger_account_id === filterCategory)
       .filter(e => !search || e.description.toLowerCase().includes(search.toLowerCase()) || (e.bill_no && e.bill_no.toLowerCase().includes(search.toLowerCase())))
       .sort((a, b) => b.expense_date.localeCompare(a.expense_date))
   }, [expenses, filterMonth, filterCategory, search])
@@ -70,20 +70,36 @@ export function ExpensesPage() {
   const { run } = useAction()
 
   const categoryTotals = useMemo(() => {
-    return expenseCategories.map(c => ({
+    return expenseHeads.map(c => ({
       category: c.name,
       total: expenses
-        .filter(e => e.status !== 'rejected' && (!filterMonth || e.expense_date.startsWith(filterMonth)) && e.category_id === c.id)
+        .filter(e => e.status !== 'rejected' && (!filterMonth || e.expense_date.startsWith(filterMonth)) && e.ledger_account_id === c.id)
         .reduce((s, e) => s + e.amount, 0),
     })).filter(c => c.total > 0).sort((a, b) => b.total - a.total)
-  }, [expenses, expenseCategories, filterMonth])
+  }, [expenses, expenseHeads, filterMonth])
+
+  // Open heads grouped the way the Chart of Accounts groups them, in code order
+  const headGroups = useMemo(() => {
+    const groups = new Map<string, ExpenseHead[]>()
+    for (const head of expenseHeads) {
+      if (head.is_active) groups.set(head.subgroup, [...(groups.get(head.subgroup) || []), head])
+    }
+    return Array.from(groups, ([name, heads]) => ({ name, heads }))
+  }, [expenseHeads])
+  // Closed heads stay in the filter while old entries still use them
+  const filterHeads = useMemo(() => {
+    const used = new Set(expenses.map(e => e.ledger_account_id))
+    return expenseHeads.filter(h => h.is_active || used.has(h.id))
+  }, [expenseHeads, expenses])
 
   const watchPaidFrom = form.watch('paid_from')
   const paidFromAccount = cashAccounts.find(a => a.kind === watchPaidFrom)
 
   const openForm = () => {
-    form.reset({ expense_date: todayIST(), category_id: '', description: '', amount: 0, paid_from: 'petty_cash', bill_no: '', vendor_id: '' })
+    form.reset({ expense_date: todayIST(), ledger_account_id: '', description: '', amount: 0, paid_from: 'petty_cash', bill_no: '', vendor_id: '' })
     setShowForm(true)
+    // A head may have been added on another device a moment ago
+    void reloadExpenseHeads()
   }
 
   const handleSubmit = async (data: ExpenseFormData) => {
@@ -94,7 +110,7 @@ export function ExpensesPage() {
     try {
       await addExpense({
         expense_date: data.expense_date,
-        category_id: data.category_id,
+        ledger_account_id: data.ledger_account_id,
         vendor_id: data.vendor_id || null,
         description: data.description,
         amount: data.amount,
@@ -106,7 +122,7 @@ export function ExpensesPage() {
       form.setError('amount', { message: err instanceof Error ? err.message : 'Could not record this expense' })
       return
     }
-    addToast({ type: 'success', title: 'Expense recorded', description: `${formatCurrency(data.amount)} under ${expenseCategories.find(c => c.id === data.category_id)?.name}` })
+    addToast({ type: 'success', title: 'Expense recorded', description: `${formatCurrency(data.amount)} under ${expenseHeads.find(h => h.id === data.ledger_account_id)?.name}` })
     setShowForm(false)
   }
 
@@ -117,7 +133,7 @@ export function ExpensesPage() {
     }
     const exportData = filtered.map(exp => ({
       'Date': exp.expense_date,
-      'Category': exp.category?.name || 'Other',
+      'Expense Head': exp.head?.name || '—',
       'Description': exp.description,
       'Vendor': exp.vendor?.name || '—',
       'Amount (INR)': exp.amount,
@@ -172,10 +188,11 @@ export function ExpensesPage() {
         <select
           value={filterCategory}
           onChange={(e) => setFilterCategory(e.target.value)}
-          className="flex h-10 rounded-md border border-input bg-background px-3 py-2 text-sm"
+          aria-label="Filter by expense head"
+          className="flex h-10 max-w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
         >
-          <option value="all">All Categories</option>
-          {expenseCategories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+          <option value="all">All expense heads</option>
+          {filterHeads.map(h => <option key={h.id} value={h.id}>{h.name}</option>)}
         </select>
         <div className="relative flex-1 min-w-[200px]">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -197,7 +214,7 @@ export function ExpensesPage() {
             <TableHeader>
               <TableRow>
                 <TableHead>Date</TableHead>
-                <TableHead>Category</TableHead>
+                <TableHead>Expense head</TableHead>
                 <TableHead>Description</TableHead>
                 <TableHead>Vendor</TableHead>
                 <TableHead>Amount</TableHead>
@@ -210,7 +227,7 @@ export function ExpensesPage() {
               {filtered.map((exp) => (
                 <TableRow key={exp.id} className={exp.status === 'rejected' ? 'opacity-60' : undefined}>
                   <TableCell className="whitespace-nowrap">{formatDate(exp.expense_date)}</TableCell>
-                  <TableCell><Badge variant="outline">{exp.category?.name || '—'}</Badge></TableCell>
+                  <TableCell><Badge variant="outline">{exp.head?.name || '—'}</Badge></TableCell>
                   <TableCell className="font-medium">
                     {exp.description}
                     {exp.bill_no && <span className="block text-xs text-muted-foreground">Bill: {exp.bill_no}</span>}
@@ -282,12 +299,16 @@ export function ExpensesPage() {
               {errors.expense_date && <p className="mt-1 text-xs text-destructive" role="alert">{errors.expense_date.message}</p>}
             </div>
             <div>
-              <Label htmlFor="exp-category">Category</Label>
-              <select id="exp-category" {...form.register('category_id')} className="mt-1 flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
-                <option value="">Select category…</option>
-                {expenseCategories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              <Label htmlFor="exp-head">Expense head</Label>
+              <select id="exp-head" {...form.register('ledger_account_id')} aria-invalid={!!errors.ledger_account_id} className="mt-1 flex h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">
+                <option value="">Select expense head…</option>
+                {headGroups.map(g => (
+                  <optgroup key={g.name} label={g.name}>
+                    {g.heads.map(h => <option key={h.id} value={h.id}>{h.name}</option>)}
+                  </optgroup>
+                ))}
               </select>
-              {errors.category_id && <p className="mt-1 text-xs text-destructive" role="alert">{errors.category_id.message}</p>}
+              {errors.ledger_account_id && <p className="mt-1 text-xs text-destructive" role="alert">{errors.ledger_account_id.message}</p>}
             </div>
           </div>
           <div>

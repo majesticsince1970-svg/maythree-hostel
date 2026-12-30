@@ -33,7 +33,7 @@ export function ReportsPage() {
     stockPurchases,
     cashAccounts,
     beds,
-    expenseCategories,
+    expenseHeads,
     checkoutReceipts
   } = useDemoData()
   const [selectedMonth, setSelectedMonth] = useState(() => currentMonthIST())
@@ -116,11 +116,10 @@ export function ReportsPage() {
 
   // Food metrics
   const activeResidents = residents.filter(r => r.status === 'active').length
-  const foodCategory = expenseCategories.find(c => c.name.toLowerCase().includes('food'))
   const foodExpenses = useMemo(() =>
-    monthExpenses.filter(e => foodCategory ? e.category_id === foodCategory.id : e.category_id === 'ec-1')
+    monthExpenses.filter(e => e.head?.name.toLowerCase().includes('food'))
       .reduce((s, e) => s + e.amount, 0),
-    [monthExpenses, foodCategory]
+    [monthExpenses]
   )
 
   // Days in month calculation
@@ -130,15 +129,15 @@ export function ReportsPage() {
 
   // Category-wise expense breakdown
   const expenseBreakdown = useMemo(() => {
-    return expenseCategories.map(cat => {
-      const amount = monthExpenses.filter(e => e.category_id === cat.id).reduce((s, e) => s + e.amount, 0)
+    return expenseHeads.map(cat => {
+      const amount = monthExpenses.filter(e => e.ledger_account_id === cat.id).reduce((s, e) => s + e.amount, 0)
       return {
         name: cat.name,
         amount,
         percentage: totalExpenses > 0 ? ((amount / totalExpenses) * 100).toFixed(1) : '0'
       }
     }).filter(c => c.amount > 0).sort((a, b) => b.amount - a.amount)
-  }, [expenseCategories, monthExpenses, totalExpenses])
+  }, [expenseHeads, monthExpenses, totalExpenses])
 
   // Occupancy metrics
   const totalBeds = beds.length

@@ -36,6 +36,8 @@ const paymentSchema = z.object({
     .number({ invalid_type_error: 'Enter the amount received' })
     .positive('Amount must be more than ₹0')
     .max(1000000, 'Amount looks too large — check for an extra zero'),
+  paid_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Choose the payment date')
+    .refine(d => d <= todayIST(), 'The payment date cannot be in the future'),
   mode: z.enum(['cash', 'UPI', 'bank']),
   reference: z.string().trim().max(60, 'Reference is too long').optional(),
 }).superRefine((data, ctx) => {
@@ -56,7 +58,7 @@ export function PaymentsPage() {
     payments, deletedPayments, residents, rentDueList, sales, cashAccounts, addPayment, deletePayment,
     rentChangesFor, checkoutRentRule,
   } = useDemoData()
-  const { profile, isAccounts } = useAuth()
+  const { profile, isAccounts, isAdmin } = useAuth()
   const { addToast } = useToast()
   const [tab, setTab] = useState('all')
   const [search, setSearch] = useState('')
@@ -77,6 +79,7 @@ export function PaymentsPage() {
       resident_id: '',
       period_month: currentMonth,
       amount: 0,
+      paid_on: todayIST(),
       mode: 'cash',
       reference: ''
     },
@@ -124,7 +127,7 @@ export function PaymentsPage() {
     lastPrefillKey.current = ''
     // Start with her oldest unpaid month, so arrears are cleared before the current month
     const oldestOwed = rentDueList.find(d => d.resident_id === residentId)?.months_owed[0]?.month
-    form.reset({ resident_id: residentId, period_month: oldestOwed || currentMonthIST(), amount: 0, mode: 'cash', reference: '' })
+    form.reset({ resident_id: residentId, period_month: oldestOwed || currentMonthIST(), amount: 0, paid_on: todayIST(), mode: 'cash', reference: '' })
     setShowForm(true)
   }
 
@@ -199,11 +202,13 @@ export function PaymentsPage() {
         amount: data.amount,
         mode: data.mode,
         reference: data.reference || null,
+        // Everyone but an admin records money on the day it is entered; the database decides that day
+        paid_on: isAdmin ? data.paid_on : null,
       })
       addToast({
         type: 'success',
         title: 'Payment recorded',
-        description: `Receipt ${payment.receipt_no} for ${formatCurrency(payment.amount)}.`
+        description: `Receipt ${payment.receipt_no} for ${formatCurrency(payment.amount)}, dated ${formatDate(payment.paid_on)}.`
       })
       setOverpayment(null)
       setShowForm(false)
@@ -686,6 +691,30 @@ export function PaymentsPage() {
               Balance due for this period: <span className="font-semibold text-foreground">{formatCurrency(balanceFor(watchResidentId, watchPeriodMonth))}</span>
             </p>
           )}
+
+          <div>
+            <Label htmlFor="pay-date">Payment date</Label>
+            {isAdmin ? (
+              <Input
+                id="pay-date"
+                type="date"
+                max={todayIST()}
+                {...form.register('paid_on')}
+                aria-invalid={!!form.formState.errors.paid_on}
+                className="mt-1 h-11"
+              />
+            ) : (
+              <Input id="pay-date" type="date" value={todayIST()} readOnly disabled className="mt-1 h-11" />
+            )}
+            <p className="mt-1 text-xs text-muted-foreground">
+              {isAdmin
+                ? 'The day the money came in. The receipt, the cash book and the ledger all use this date.'
+                : 'Always today. Only an admin can record a payment for an earlier date.'}
+            </p>
+            {form.formState.errors.paid_on && (
+              <p className="mt-1 text-xs text-destructive" role="alert">{form.formState.errors.paid_on.message}</p>
+            )}
+          </div>
 
           <div>
             <Label>Paid by</Label>

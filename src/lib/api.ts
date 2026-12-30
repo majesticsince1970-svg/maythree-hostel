@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import type {
-  Application, Bed, Room, RoomType, Flat, Payment, ExpenseCategory, Vendor, CashAccount,
+  Application, Bed, Room, RoomType, Flat, Payment, ExpenseHead, Vendor, CashAccount,
   Product, StockPurchaseItem, SaleItem, StockMovement, StockCount, VacatedResident,
   CheckoutReceipt, StaffProfile, Document as ApplicantDocument, PaymentMode, SalePaymentMode,
   ResidentStatus, CashDirection, CashSource, ExpenseStatus, StaffRole, ApplicationStatus,
@@ -66,6 +66,8 @@ interface SelectOptions {
   limit?: number
   /** A unique column that keeps pages in a fixed order. Defaults to "id"; name another for views. */
   uniqueBy?: string
+  /** Column = value filters. */
+  where?: Record<string, string>
 }
 
 /** The API returns at most this many rows per request, so longer lists are read page by page. */
@@ -81,6 +83,7 @@ async function selectRows<T>(table: string, options: SelectOptions = {}): Promis
   const rows: T[] = []
   for (let from = 0; rows.length < wanted; from += PAGE_SIZE) {
     let query = db.from(table).select(options.columns || '*')
+    if (options.where) query = query.match(options.where)
     if (options.orderBy) query = query.order(options.orderBy, { ascending: options.ascending ?? true })
     if (unique !== options.orderBy) query = query.order(unique)
     const to = Math.min(from + PAGE_SIZE, wanted) - 1
@@ -129,7 +132,8 @@ export interface ExpenseRow {
   gst_updated_by_name?: string | null
   id: string
   expense_date: string
-  category_id: string
+  ledger_account_id: string
+  category_id: string | null
   vendor_id: string | null
   description: string
   amount: number
@@ -262,7 +266,6 @@ export async function fetchCore(): Promise<CoreData> {
 
 export interface MoneyData {
   payments: PaymentRow[]
-  expenseCategories: ExpenseCategory[]
   vendors: Vendor[]
   expenses: ExpenseRow[]
   cashAccounts: CashAccount[]
@@ -278,11 +281,10 @@ export interface MoneyData {
 
 export async function fetchMoney(): Promise<MoneyData> {
   const [
-    payments, expenseCategories, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts,
+    payments, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts,
     storeAccountPayments, rentChanges, capitalParties, capitalEntries,
   ] = await Promise.all([
     selectRows<PaymentRow>('payments', { orderBy: 'created_at', ascending: false }),
-    selectRows<ExpenseCategory>('expense_categories', { orderBy: 'name' }),
     selectRows<Vendor>('vendors', { orderBy: 'name' }),
     selectRows<ExpenseRow>('expenses', { orderBy: 'created_at', ascending: false, limit: 5000 }),
     selectRows<CashAccount>('cash_accounts', { orderBy: 'name' }),
@@ -297,7 +299,7 @@ export async function fetchMoney(): Promise<MoneyData> {
     selectRows<CapitalEntry>('capital_entries', { orderBy: 'created_at', ascending: false }),
   ])
   return {
-    payments, expenseCategories, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts,
+    payments, vendors, expenses, cashAccounts, balances, cashTransactions, vacatedResidents, checkoutReceipts,
     storeAccountPayments: storeAccountPayments.map(p => ({ ...p, amount: Number(p.amount) })),
     rentChanges: rentChanges.map(c => ({ ...c, monthly_rent: Number(c.monthly_rent) })),
     capitalParties,
@@ -494,6 +496,8 @@ export function vacateResident(args: {
 
 export async function recordRentPayment(args: {
   residentId: string; periodMonth: string; amount: number; mode: PaymentMode; reference: string | null
+  /** The day the money came in. The database uses it for an admin only; anyone else's is today. */
+  paidOn: string | null
 }): Promise<Payment> {
   const row = await rpc<PaymentRow>('record_rent_payment', {
     p_resident_id: args.residentId,
@@ -501,6 +505,7 @@ export async function recordRentPayment(args: {
     p_amount: args.amount,
     p_mode: args.mode,
     p_reference: args.reference,
+    p_paid_on: args.paidOn,
   })
   return toPayment(row)
 }
@@ -510,13 +515,21 @@ export function toPayment(row: PaymentRow): Payment {
   return { ...rest, amount: Number(row.amount), received_by: received_by_name || 'Staff' }
 }
 
+/** Every expense account in the Chart of Accounts, closed ones included (old entries still name them). */
+export function fetchExpenseHeads(): Promise<ExpenseHead[]> {
+  return selectRows<ExpenseHead>('ledger_accounts', {
+    columns: 'id, code, name, subgroup, is_active', orderBy: 'code', where: { account_type: 'expense' },
+  })
+}
+
 export function recordExpense(args: {
-  expenseDate: string; categoryId: string; vendorId: string | null; description: string
+  expenseDate: string; headId: string; vendorId: string | null; description: string
   amount: number; paidFrom: string; billNo: string | null
 }): Promise<string> {
   return rpc<string>('record_expense', {
     p_expense_date: args.expenseDate,
-    p_category_id: args.categoryId,
+    p_category_id: null,
+    p_ledger_account_id: args.headId,
     p_vendor_id: args.vendorId,
     p_description: args.description,
     p_amount: args.amount,

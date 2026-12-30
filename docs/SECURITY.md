@@ -27,6 +27,9 @@ Last updated: 9 December 2026.
   `vacate_resident`, `record_attendance`. The function checks the caller's role, the amounts,
   dates, stock and account balance, and writes all of its rows — including the cash book line —
   in a single transaction. Staff cannot insert into those tables directly.
+- A rent receipt is dated today for everyone except an admin, who can give the day the money came in
+  (not in the future, not more than a year back). `record_rent_payment` ignores a date sent by any
+  other role. The receipt, the cash book line and the voucher carry the same date.
 - Balances and stock levels are never stored; they are summed from the cash book and the stock
   movements (`v_cash_balances`, `v_stock_levels`).
 - The general ledger (migration 033) is a second, double-entry record of the same money. Every
@@ -42,7 +45,8 @@ Last updated: 9 December 2026.
 - The ledger tables can be read only by admin and accounts, and written only through database
   functions that check the role: `save_ledger_account`, `post_journal_voucher`,
   `reverse_journal_voucher`, `save_opening_balances`, `set_books_lock`, `close_financial_year`.
-  Hostel staff and store staff cannot see the Chart of Accounts, the Journal, Opening & Year-End
+  Hostel staff can read the names of the expense accounts, and nothing else in the ledger, because
+  the expense form lists them. Hostel staff and store staff cannot see the Chart of Accounts, the Journal, Opening & Year-End
   or the financial statements. Moving a lock date back, removing it and reopening a closed year
   (`reopen_financial_year`) are admin only.
 - A journal voucher that touches a cash or bank account also writes the cash book line, and is

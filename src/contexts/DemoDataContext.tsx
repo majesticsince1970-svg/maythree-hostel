@@ -8,7 +8,7 @@ import { currentMonthIST, todayIST, HOSTEL_TIME_ZONE } from '@/lib/utils'
 import { buildRentLedger, ledgerOwed, nextDueDate, type RentChange } from '@/lib/rentLedger'
 import type {
   Application, Bed, Room, RoomType, Flat, Resident, Payment,
-  ExpenseCategory, Expense, CashAccount, CashTransaction, CashAccountKind,
+  ExpenseHead, Expense, CashAccount, CashTransaction, CashAccountKind,
   Product, Vendor, Sale, SaleItem, StockMovement, StockPurchase, StockCount,
   DashboardStats, RentDueView, ApplicationStatus, BedStatus, StaffProfile, SalePaymentMode,
   VacatedResident, SettlementType, PaymentMode, RentBreakdownItem, DeductionItem, CheckoutReceipt,
@@ -66,7 +66,7 @@ const EMPTY_CORE: api.CoreData = {
   staff: [], settings: [], residentDirectory: [], bedReservations: [], bedTransfers: [],
 }
 const EMPTY_MONEY: api.MoneyData = {
-  payments: [], expenseCategories: [], vendors: [], expenses: [], cashAccounts: [], balances: [],
+  payments: [], vendors: [], expenses: [], cashAccounts: [], balances: [],
   cashTransactions: [], vacatedResidents: [], checkoutReceipts: [], storeAccountPayments: [], rentChanges: [],
   capitalParties: [], capitalEntries: [],
 }
@@ -75,6 +75,7 @@ const EMPTY_STORE: api.StoreData = {
   stockPurchaseItems: [], stockCounts: [],
 }
 const EMPTY_ATTENDANCE: api.AttendanceRow[] = []
+const EMPTY_HEADS: ExpenseHead[] = []
 
 export type ResidentWithAdvance = Resident & { advance_received?: boolean }
 
@@ -93,7 +94,10 @@ interface DemoDataContextType {
   applications: Application[]
   residents: ResidentWithAdvance[]
   payments: Payment[]
-  expenseCategories: ExpenseCategory[]
+  /** Expense accounts from the Chart of Accounts, in code order, closed ones included */
+  expenseHeads: ExpenseHead[]
+  /** Reads the expense heads again from the database */
+  reloadExpenseHeads: () => Promise<void>
   vendors: Vendor[]
   expenses: Expense[]
   cashAccounts: CashAccount[]
@@ -183,9 +187,9 @@ interface DemoDataContextType {
   setResidentNotice: (residentId: string, onNotice: boolean, expectedDate?: string | null) => Promise<void>
   updateBedStatus: (bedId: string, status: BedStatus) => Promise<void>
   // Money
-  addPayment: (payment: { resident_id: string; period_month: string; amount: number; mode: PaymentMode; reference: string | null }) => Promise<Payment>
+  addPayment: (payment: { resident_id: string; period_month: string; amount: number; mode: PaymentMode; reference: string | null; paid_on: string | null }) => Promise<Payment>
   addExpense: (expense: {
-    expense_date: string; category_id: string; vendor_id: string | null; description: string
+    expense_date: string; ledger_account_id: string; vendor_id: string | null; description: string
     amount: number; paid_from: string; bill_no: string | null
   }) => Promise<void>
   /** Admin only: delete a rent receipt. Her dues are worked out again and any money it brought in is reversed. */
@@ -238,10 +242,19 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   const storeQuery = useQuery({ queryKey: ['hostel', 'store', userId], queryFn: api.fetchStore, refetchInterval: 120_000, ...common })
   const attendanceQuery = useQuery({ queryKey: ['hostel', 'attendance', userId], queryFn: api.fetchAttendance, refetchInterval: 30_000, ...common })
 
+  // Read straight from the Chart of Accounts. The key sits under 'ledger', so adding or closing a head
+  // on any device refreshes this list with the rest of the books.
+  const headsQuery = useQuery({
+    queryKey: ['hostel', 'ledger', 'expense-heads', userId], queryFn: api.fetchExpenseHeads, refetchInterval: 60_000, ...common, staleTime: 0,
+  })
+  const refetchHeads = headsQuery.refetch
+  const reloadExpenseHeads = useCallback(async () => { await refetchHeads() }, [refetchHeads])
+
   const core = coreQuery.data ?? EMPTY_CORE
   const money = moneyQuery.data ?? EMPTY_MONEY
   const store = storeQuery.data ?? EMPTY_STORE
   const attendanceRows = attendanceQuery.data ?? EMPTY_ATTENDANCE
+  const expenseHeads = headsQuery.data ?? EMPTY_HEADS
 
   // Uploaded files are fetched per application when its details are opened
   const [documentContent, setDocumentContent] = useState<Record<string, ApplicantDocument[]>>({})
@@ -423,7 +436,7 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
   const rentChangesFor = useCallback((residentId: string) => rentChangesByResident.get(residentId) || [], [rentChangesByResident])
 
   const expenses = useMemo<Expense[]>(() => {
-    const categoryById = new Map(money.expenseCategories.map(c => [c.id, c]))
+    const headById = new Map(expenseHeads.map(h => [h.id, h]))
     const vendorById = new Map(money.vendors.map(v => [v.id, v]))
     return money.expenses.map(e => {
       const { recorded_by_name, ...rest } = e
@@ -431,11 +444,11 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
         ...rest,
         amount: Number(e.amount),
         recorded_by: recorded_by_name || 'Staff',
-        category: categoryById.get(e.category_id),
+        head: headById.get(e.ledger_account_id),
         vendor: e.vendor_id ? vendorById.get(e.vendor_id) : undefined,
       }
     })
-  }, [money.expenses, money.expenseCategories, money.vendors])
+  }, [money.expenses, expenseHeads, money.vendors])
 
   const cashAccounts = useMemo<CashAccount[]>(() => {
     const balanceById = new Map(money.balances.map(b => [b.account_id, Number(b.balance)]))
@@ -726,25 +739,26 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     await refresh('attendance')
   }, [refresh])
 
-  const addPayment = useCallback(async (payment: { resident_id: string; period_month: string; amount: number; mode: PaymentMode; reference: string | null }) => {
+  const addPayment = useCallback(async (payment: { resident_id: string; period_month: string; amount: number; mode: PaymentMode; reference: string | null; paid_on: string | null }) => {
     const saved = await api.recordRentPayment({
       residentId: payment.resident_id,
       periodMonth: payment.period_month,
       amount: payment.amount,
       mode: payment.mode,
       reference: payment.reference,
+      paidOn: payment.paid_on,
     })
     await refresh('money')
     return saved
   }, [refresh])
 
   const addExpense = useCallback(async (expense: {
-    expense_date: string; category_id: string; vendor_id: string | null; description: string
+    expense_date: string; ledger_account_id: string; vendor_id: string | null; description: string
     amount: number; paid_from: string; bill_no: string | null
   }) => {
     await api.recordExpense({
       expenseDate: expense.expense_date,
-      categoryId: expense.category_id,
+      headId: expense.ledger_account_id,
       vendorId: expense.vendor_id,
       description: expense.description,
       amount: expense.amount,
@@ -977,14 +991,14 @@ export function DemoDataProvider({ children }: { children: React.ReactNode }) {
     await refresh('core')
   }, [refresh])
 
-  const firstError = coreQuery.error || moneyQuery.error || storeQuery.error || attendanceQuery.error
+  const firstError = coreQuery.error || moneyQuery.error || storeQuery.error || attendanceQuery.error || headsQuery.error
   const value: DemoDataContextType = {
     isDemoMode: false,
     isLoading: enabled && (coreQuery.isPending || moneyQuery.isPending || storeQuery.isPending),
     loadError: firstError ? api.describeError(firstError) : null,
     reload,
     roomTypes, flats, rooms, beds, applications, residents, payments,
-    expenseCategories: money.expenseCategories,
+    expenseHeads, reloadExpenseHeads,
     vendors: money.vendors,
     expenses, cashAccounts, cashTransactions, products, sales, stockMovements, stockPurchases, stockCounts,
     staffList, acRooms, acRentPerHead,

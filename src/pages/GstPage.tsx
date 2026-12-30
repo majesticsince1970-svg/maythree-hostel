@@ -464,7 +464,7 @@ export function GstPage() {
     for (const e of expenses) {
       if (e.cancelled_at || e.status === 'rejected' || !inPeriod(e.expense_date)) continue
       bills.push({
-        type: 'expense', id: e.id, date: e.expense_date, supplier: e.vendor?.name || e.category?.name || 'Expense',
+        type: 'expense', id: e.id, date: e.expense_date, supplier: e.vendor?.name || e.head?.name || 'Expense',
         billNo: e.bill_no || '', description: e.description, total: e.amount, gst: Number(e.gst_amount) || 0,
         rate: e.gst_rate ?? null, isIgst: e.is_igst === true, itc: e.itc_eligible === true,
         gstin: e.supplier_gstin || e.vendor?.gstin || '',
